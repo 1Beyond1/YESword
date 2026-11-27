@@ -3,6 +3,10 @@
 {$YESWORD_DOMAIN::80} {
   encode zstd gzip
 
+  # Service Worker 与入口文件禁用强缓存，确保发版后好友端及时拿到最新版本
+  @sw path /sw.js /manifest.webmanifest
+  header @sw Cache-Control "no-cache"
+
   # 音频资源长缓存，减少跨国回源延迟
   @audio path /api/audio/*
   header @audio Cache-Control "public, max-age=2592000, immutable"

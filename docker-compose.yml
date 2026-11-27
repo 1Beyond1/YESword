@@ -13,12 +13,25 @@ services:
       JWT_SECRET: ${JWT_SECRET:-replace-me-with-32-char-random-secret}
       INVITE_CODE: ${INVITE_CODE:-}
       DB_PATH: /app/data/yesword.db
+      DICTS_DIR: /app/apps/api/data/dicts
       AUDIO_CACHE_DIR: /app/data/audio-cache
       WEB_DIST_DIR: /app/web-dist
     volumes:
       - yesword_data:/app/data
     expose:
       - "3001"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   caddy:
     image: caddy:2-alpine
@@ -34,7 +47,8 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - yesword
+      yesword:
+        condition: service_healthy
 
 volumes:
   yesword_data:

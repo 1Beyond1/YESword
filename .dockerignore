@@ -1,0 +1,17 @@
+.git
+.github
+.tmp
+node_modules
+**/node_modules
+**/dist
+/data
+apps/api/data/audio-cache
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+docs/screenshots/study-*.png
+*.log
+.DS_Store
+Thumbs.db
