@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="26" fill="#F5F3EE"/>
+  <!-- Editorial Serif Y -->
+  <text
+    x="62"
+    y="92"
+    text-anchor="middle"
+    font-family="Georgia, 'Times New Roman', serif"
+    font-size="78"
+    font-weight="500"
+    fill="#1F1E1C"
+  >Y</text>
+  <!-- Signature Terracotta Bookmark Ribbon -->
+  <path
+    d="M90.5 34.5H98.5V46.5L94.5 42.8L90.5 46.5V34.5Z"
+    fill="#CE6F4D"
+  />
+</svg>

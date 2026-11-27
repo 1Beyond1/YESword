@@ -1,0 +1,25 @@
+{
+  "name": "yesword",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c yellow,cyan \"npm run dev -w @yesword/api\" \"npm run dev -w @yesword/web\"",
+    "dev:api": "npm run dev -w @yesword/api",
+    "dev:web": "npm run dev -w @yesword/web",
+    "build": "npm run build -w @yesword/shared && npm run build -w @yesword/api && npm run build -w @yesword/web",
+    "typecheck": "npm run typecheck -w @yesword/shared && npm run typecheck -w @yesword/api && npm run typecheck -w @yesword/web",
+    "test": "npm run test -w @yesword/api",
+    "dicts:sync": "node apps/api/scripts/sync-dicts.mjs",
+    "start": "node --no-warnings apps/api/dist/index.js"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}

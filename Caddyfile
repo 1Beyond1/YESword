@@ -1,0 +1,15 @@
+# 将环境变量 YESWORD_DOMAIN 设为你的域名（如 words.yourdomain.com）即可自动签发 HTTPS 证书（PWA 推荐）
+# 若暂未绑定域名，默认监听 :80 直接通过服务器 IP 访问
+{$YESWORD_DOMAIN::80} {
+  encode zstd gzip
+
+  # 音频资源长缓存，减少跨国回源延迟
+  @audio path /api/audio/*
+  header @audio Cache-Control "public, max-age=2592000, immutable"
+
+  # Vite 打包产物带内容哈希，永久强缓存
+  @assets path /assets/*
+  header @assets Cache-Control "public, max-age=31536000, immutable"
+
+  reverse_proxy yesword:3001
+}

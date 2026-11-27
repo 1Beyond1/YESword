@@ -1,0 +1,40 @@
+services:
+  yesword:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: yesword-app
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      JWT_SECRET: ${JWT_SECRET:-replace-me-with-32-char-random-secret}
+      INVITE_CODE: ${INVITE_CODE:-}
+      DB_PATH: /app/data/yesword.db
+      AUDIO_CACHE_DIR: /app/data/audio-cache
+      WEB_DIST_DIR: /app/web-dist
+    volumes:
+      - yesword_data:/app/data
+    expose:
+      - "3001"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: yesword-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      YESWORD_DOMAIN: ${YESWORD_DOMAIN:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - yesword
+
+volumes:
+  yesword_data:
+  caddy_data:
+  caddy_config:
