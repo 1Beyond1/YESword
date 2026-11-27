@@ -29,6 +29,7 @@
 
   --shadow-paper: 0 1px 2px rgba(31, 30, 29, 0.04), 0 8px 28px -12px rgba(31, 30, 29, 0.07);
   --shadow-elevated: 0 2px 6px rgba(31, 30, 29, 0.05), 0 16px 40px -14px rgba(31, 30, 29, 0.11);
+  --card-opacity: 88%;
 }
 
 .dark {
@@ -60,6 +61,51 @@
   --shadow-elevated: 0 4px 12px rgba(0, 0, 0, 0.35), 0 20px 44px -14px rgba(0, 0, 0, 0.55);
 }
 
+/* Editorial Accent Palette Overrides (Light & Dark) */
+:root[data-accent="sage"] {
+  --accent: #3d6b59;
+  --accent-hover: #315848;
+  --accent-soft: rgba(61, 107, 89, 0.11);
+}
+.dark[data-accent="sage"] {
+  --accent: #5c967f;
+  --accent-hover: #6ea991;
+  --accent-soft: rgba(92, 150, 127, 0.17);
+}
+
+:root[data-accent="indigo"] {
+  --accent: #3e5c76;
+  --accent-hover: #314a60;
+  --accent-soft: rgba(62, 92, 118, 0.11);
+}
+.dark[data-accent="indigo"] {
+  --accent: #6b8fad;
+  --accent-hover: #7fa3c0;
+  --accent-soft: rgba(107, 143, 173, 0.17);
+}
+
+:root[data-accent="plum"] {
+  --accent: #7d4e57;
+  --accent-hover: #683e46;
+  --accent-soft: rgba(125, 78, 87, 0.11);
+}
+.dark[data-accent="plum"] {
+  --accent: #ad7680;
+  --accent-hover: #bf8993;
+  --accent-soft: rgba(173, 118, 128, 0.17);
+}
+
+:root[data-accent="ink"] {
+  --accent: #2b2a28;
+  --accent-hover: #141413;
+  --accent-soft: rgba(43, 42, 40, 0.09);
+}
+.dark[data-accent="ink"] {
+  --accent: #78736a;
+  --accent-hover: #8f8a80;
+  --accent-soft: rgba(161, 156, 146, 0.16);
+}
+
 @layer base {
   html {
     background-color: var(--bg-canvas);
@@ -87,7 +133,7 @@
   }
 
   ::selection {
-    background-color: rgba(217, 119, 87, 0.2);
+    background-color: color-mix(in srgb, var(--accent) 22%, transparent);
     color: var(--ink-primary);
   }
 
@@ -106,6 +152,42 @@
     "Noto Serif SC",
     serif;
   font-optical-sizing: auto;
+}
+
+/* Dynamic Hero Word Typography controlled by Appearance Studio */
+.font-word-display {
+  font-family:
+    "Newsreader",
+    "Source Serif 4",
+    Georgia,
+    "Songti SC",
+    "Noto Serif SC",
+    serif;
+  font-optical-sizing: auto;
+}
+
+html[data-word-font="sans"] .font-word-display {
+  font-family:
+    "Inter",
+    -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    sans-serif;
+  letter-spacing: -0.025em;
+}
+
+html[data-word-font="mono"] .font-word-display {
+  font-family:
+    "JetBrains Mono",
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+  letter-spacing: -0.025em;
 }
 
 .font-mono-num {
@@ -130,6 +212,58 @@
   background-color: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-elevated);
+}
+
+/* Card Surface Variants (Editorial = default) */
+html[data-card-surface="minimal"] .paper-card,
+html[data-card-surface="minimal"] .paper-card-elevated {
+  border-radius: 0.75rem;
+  box-shadow: none;
+  border-color: var(--border-strong);
+}
+
+html[data-card-surface="soft"] .paper-card {
+  border-radius: 1.5rem;
+  box-shadow:
+    0 4px 18px -4px rgba(31, 30, 29, 0.08),
+    0 14px 36px -14px rgba(31, 30, 29, 0.09);
+}
+
+.dark[data-card-surface="soft"] .paper-card {
+  box-shadow:
+    0 6px 24px -4px rgba(0, 0, 0, 0.36),
+    0 16px 40px -14px rgba(0, 0, 0, 0.48);
+}
+
+html[data-card-surface="soft"] .paper-card-elevated {
+  border-radius: 1.5rem;
+}
+
+/* Frosted Paper Translucency (Active ONLY when a DIY background preset or wallpaper is active) */
+html[data-has-bg="true"] body,
+html[data-has-bg="true"] .app-shell-bg {
+  background-color: transparent;
+}
+
+html[data-has-bg="true"] .paper-card,
+html[data-has-bg="true"] .paper-card-elevated {
+  background-color: var(--bg-surface);
+  background-color: color-mix(in srgb, var(--bg-surface) var(--card-opacity, 88%), transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(130%);
+}
+
+html[data-has-bg="true"] .editorial-rail,
+html[data-has-bg="true"] .editorial-mobile-bar {
+  background-color: color-mix(in srgb, var(--bg-sidebar) 80%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
+  backdrop-filter: blur(16px) saturate(130%);
+}
+
+html[data-has-bg="true"] .study-sticky-bar {
+  background-color: color-mix(in srgb, var(--bg-surface) 74%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
+  backdrop-filter: blur(14px) saturate(125%);
 }
 
 .hairline-divider {

@@ -1,11 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Save,
-  Sun,
-  Moon,
-  Monitor,
   Volume2,
   Smartphone,
   RefreshCw,
@@ -19,11 +16,16 @@ import {
   EyeOff,
   Loader2,
 } from 'lucide-react';
-import type { UserSettings } from '@yesword/shared';
-import { api, ApiError, reviewQueue, usePendingSyncStatus } from '../lib/api';
+import {
+  api,
+  ApiError,
+  reviewQueue,
+  usePendingSyncStatus,
+  type UpdateUserSettingsPayload,
+} from '../lib/api';
 import { useAuthStore } from '../store/useAuthStore';
-import { useTheme, type ThemePreference } from '../lib/theme';
 import { toast } from '../store/useToastStore';
+import { AppearanceStudio } from '../components/AppearanceStudio';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -60,13 +62,13 @@ const SwitchRow: React.FC<{
 );
 
 export const SettingsPage: React.FC = () => {
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
   const updateUser = useAuthStore((s) => s.updateUser);
   const patchSettings = useAuthStore((s) => s.patchSettings);
   const logout = useAuthStore((s) => s.logout);
-  const { setTheme } = useTheme();
   const syncStatus = usePendingSyncStatus();
 
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
@@ -78,9 +80,6 @@ export const SettingsPage: React.FC = () => {
   const [showPhonetic, setShowPhonetic] = useState(user?.settings?.showPhonetic ?? true);
   const [showContextTranslation, setShowContextTranslation] = useState(
     user?.settings?.showContextTranslation ?? false
-  );
-  const [selectedTheme, setSelectedTheme] = useState<ThemePreference>(
-    user?.settings?.theme ?? 'light'
   );
 
   const [savingProfile, setSavingProfile] = useState(false);
@@ -97,6 +96,14 @@ export const SettingsPage: React.FC = () => {
   const [exportingFormat, setExportingFormat] = useState<'csv' | 'json' | null>(null);
 
   useEffect(() => {
+    if (location.hash === '#appearance') {
+      window.setTimeout(() => {
+        document.getElementById('appearance')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    }
+  }, [location.hash]);
+
+  useEffect(() => {
     if (!user) return;
     setDisplayName(user.displayName);
     setBio(user.bio);
@@ -106,7 +113,6 @@ export const SettingsPage: React.FC = () => {
     setAutoPlayAudio(user.settings.autoPlayAudio);
     setShowPhonetic(user.settings.showPhonetic);
     setShowContextTranslation(user.settings.showContextTranslation);
-    setSelectedTheme(user.settings.theme);
   }, [user]);
 
   useEffect(() => {
@@ -123,7 +129,7 @@ export const SettingsPage: React.FC = () => {
     return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
   }, []);
 
-  const persistSettings = async (partial: Partial<UserSettings>, silent = false) => {
+  const persistSettings = async (partial: UpdateUserSettingsPayload, silent = false) => {
     patchSettings(partial);
     try {
       const res = await api.updateMe({ settings: partial });
@@ -166,12 +172,6 @@ export const SettingsPage: React.FC = () => {
     } finally {
       setSavingPlan(false);
     }
-  };
-
-  const handleSelectTheme = (next: ThemePreference) => {
-    setSelectedTheme(next);
-    setTheme(next);
-    void persistSettings({ theme: next }, true);
   };
 
   const handleInstallPwa = async () => {
@@ -478,87 +478,8 @@ export const SettingsPage: React.FC = () => {
         </div>
       </section>
 
-      {/* 4. Appearance Theme Preview Cards */}
-      <section className="paper-card rounded-2xl p-5 sm:p-7">
-        <h2 className="font-serif-editorial text-lg font-medium mb-1">外观主题</h2>
-        <p className="text-xs text-[var(--ink-muted)] mb-4">
-          护眼暖调纸面配色，支持日间与夜间阅读切换
-        </p>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {(
-            [
-              {
-                key: 'light',
-                label: '日间羊皮纸',
-                desc: '#FAF9F5 温润纸感',
-                icon: Sun,
-                previewBg: '#FAF9F5',
-                previewCard: '#FFFFFF',
-                previewInk: '#1F1E1D',
-              },
-              {
-                key: 'dark',
-                label: '深焙暖炭',
-                desc: '#1A1917 柔和夜读',
-                icon: Moon,
-                previewBg: '#1A1917',
-                previewCard: '#252420',
-                previewInk: '#F3F1EA',
-              },
-              {
-                key: 'system',
-                label: '跟随系统',
-                desc: '随设备自动切换',
-                icon: Monitor,
-                previewBg: 'linear-gradient(135deg, #FAF9F5 50%, #1A1917 50%)',
-                previewCard: '#F0EEE6',
-                previewInk: '#D97757',
-              },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = selectedTheme === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => handleSelectTheme(item.key)}
-                className={`rounded-xl p-3.5 text-left border transition-all ${
-                  active
-                    ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/40 bg-[var(--accent-soft)]/35'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
-                }`}
-              >
-                <div
-                  className="h-14 rounded-lg border border-black/10 p-2 flex flex-col justify-between mb-3"
-                  style={{ background: item.previewBg }}
-                >
-                  <div className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-full bg-[#D97757]" />
-                    <span
-                      className="h-1.5 w-10 rounded-full opacity-35"
-                      style={{ backgroundColor: item.previewInk }}
-                    />
-                  </div>
-                  <div
-                    className="h-5 rounded border border-black/10"
-                    style={{ backgroundColor: item.previewCard }}
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5">
-                    <Icon className="w-3.5 h-3.5 text-[var(--accent)]" />
-                    {item.label}
-                  </span>
-                  {active && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
-                </div>
-                <div className="text-[11px] text-[var(--ink-muted)] mt-0.5">{item.desc}</div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+      {/* 4. Personalization & Component Customization Studio */}
+      <AppearanceStudio />
 
       {/* 5. Account Security & Data Export */}
       <section className="paper-card rounded-2xl p-5 sm:p-7 space-y-6">

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
+  AppearanceSettings,
   AuthResponse,
   CheerResponse,
   DeckSummary,
@@ -122,11 +123,15 @@ export interface LoginPayload {
   password: string;
 }
 
+export type UpdateUserSettingsPayload = Omit<Partial<UserSettings>, 'appearance'> & {
+  appearance?: Partial<AppearanceSettings>;
+};
+
 export interface UpdateProfilePayload {
   displayName?: string;
   bio?: string;
   activeDeckId?: string;
-  settings?: Partial<UserSettings>;
+  settings?: UpdateUserSettingsPayload;
 }
 
 export interface CreateCustomWordPayload {

@@ -469,7 +469,7 @@ export const ImmersionPlayer: React.FC<ImmersionPlayerProps> = ({
             >
               <h2
                 style={{ filter: maskWord ? 'blur(10px)' : 'none' }}
-                className={`font-serif-editorial text-4xl sm:text-5xl font-medium tracking-[-0.025em] text-[var(--ink-primary)] transition-opacity duration-200 ${
+                className={`font-word-display text-4xl sm:text-5xl font-medium tracking-[-0.025em] text-[var(--ink-primary)] transition-opacity duration-200 ${
                   maskWord ? 'opacity-35 select-none' : 'opacity-100'
                 }`}
               >

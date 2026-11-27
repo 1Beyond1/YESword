@@ -261,7 +261,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                   )}
                 </div>
 
-                <h2 className="font-serif-editorial text-3xl sm:text-4xl font-medium tracking-[-0.02em] text-[var(--ink-primary)] break-words">
+                <h2 className="font-word-display text-3xl sm:text-4xl font-medium tracking-[-0.02em] text-[var(--ink-primary)] break-words">
                   {word.word}
                 </h2>
               </div>

@@ -42,6 +42,16 @@
             var meta = document.querySelector('meta[name="theme-color"]');
             if (meta) meta.setAttribute('content', '#1A1917');
           }
+          var rawApp = localStorage.getItem('yesword-appearance-v1');
+          if (rawApp) {
+            var ap = JSON.parse(rawApp);
+            if (ap && ap.accentPalette) document.documentElement.dataset.accent = ap.accentPalette;
+            if (ap && ap.wordFont) document.documentElement.dataset.wordFont = ap.wordFont;
+            if (ap && ap.cardSurface) document.documentElement.dataset.cardSurface = ap.cardSurface;
+            if (ap && typeof ap.cardOpacity === 'number') {
+              document.documentElement.style.setProperty('--card-opacity', ap.cardOpacity + '%');
+            }
+          }
         } catch (e) {}
       })();
     </script>

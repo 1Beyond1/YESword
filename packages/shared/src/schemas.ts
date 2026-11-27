@@ -31,6 +31,30 @@ export const updateSettingsSchema = z.object({
       showPhonetic: z.boolean().optional(),
       showContextTranslation: z.boolean().optional(),
       theme: z.enum(['light', 'dark', 'system']).optional(),
+      appearance: z
+        .object({
+          accentPalette: z.enum(['terracotta', 'sage', 'indigo', 'plum', 'ink']).optional(),
+          wordFont: z.enum(['serif', 'sans', 'mono']).optional(),
+          cardSurface: z.enum(['editorial', 'minimal', 'soft']).optional(),
+          ratingStyle: z.enum(['cards', 'pills', 'three-way']).optional(),
+          backgroundPreset: z
+            .enum([
+              'none',
+              'warm-mist',
+              'sage-breeze',
+              'kyoto-dusk',
+              'nordic-sea',
+              'ink-night',
+              'custom',
+            ])
+            .optional(),
+          bgBlur: z.number().int().min(0).max(24).optional(),
+          bgDim: z.number().int().min(0).max(65).optional(),
+          cardOpacity: z.number().int().min(65).max(100).optional(),
+          showWordTags: z.boolean().optional(),
+          showExtendedBreakdown: z.boolean().optional(),
+        })
+        .optional(),
     })
     .optional(),
 });

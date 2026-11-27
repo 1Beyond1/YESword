@@ -17,8 +17,10 @@ import {
   RefreshCw,
   ChevronRight,
   Search,
+  Palette,
 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
+import { BackdropLayer } from './BackdropLayer';
 import { QuickLookupModal } from './QuickLookupModal';
 import { api, reviewQueue, usePendingSyncStatus } from '../lib/api';
 import { useAuthStore } from '../store/useAuthStore';
@@ -132,13 +134,15 @@ export const Layout: React.FC = () => {
   const avatarInitial = (user?.displayName || user?.username || 'Y').slice(0, 1).toUpperCase();
 
   return (
-    <div className="min-h-dvh flex bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-      {/* Tablet Compact Rail (md) & Desktop Collapsible Editorial Rail (lg+) */}
-      <aside
-        className={`hidden md:flex flex-col shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] sticky top-0 h-dvh transition-[width] duration-200 ease-out z-30 w-[74px] ${
-          collapsed ? 'lg:w-[74px]' : 'lg:w-[244px]'
-        }`}
-      >
+    <div className="relative min-h-dvh">
+      <BackdropLayer />
+      <div className="relative z-10 min-h-dvh flex bg-[var(--bg-canvas)] app-shell-bg text-[var(--ink-primary)]">
+        {/* Tablet Compact Rail (md) & Desktop Collapsible Editorial Rail (lg+) */}
+        <aside
+          className={`editorial-rail hidden md:flex flex-col shrink-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] sticky top-0 h-dvh transition-[width] duration-200 ease-out z-30 w-[74px] ${
+            collapsed ? 'lg:w-[74px]' : 'lg:w-[244px]'
+          }`}
+        >
         {/* Brand Header */}
         <div className="h-16 px-4 flex items-center justify-center lg:justify-between gap-2">
           <button
@@ -304,6 +308,22 @@ export const Layout: React.FC = () => {
             {!collapsed && <span className="hidden lg:inline">{isDark ? '日间羊皮纸' : '深焙暖炭'}</span>}
           </button>
 
+          <button
+            type="button"
+            onClick={() => navigate('/settings#appearance')}
+            title="外观与画布工坊"
+            className={`w-full flex items-center gap-3 py-2 rounded-xl text-[13.5px] transition-colors justify-center px-0 ${
+              collapsed ? 'lg:justify-center lg:px-0' : 'lg:justify-start lg:px-3'
+            } ${
+              location.pathname === '/settings' && location.hash === '#appearance'
+                ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] font-medium border border-[var(--border-hairline)]'
+                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-surface)]/60 border border-transparent'
+            }`}
+          >
+            <Palette className="w-[17px] h-[17px] shrink-0 text-[var(--accent)]" />
+            {!collapsed && <span className="hidden lg:inline">外观工坊</span>}
+          </button>
+
           <NavLink
             to="/settings"
             title="偏好设置"
@@ -377,7 +397,7 @@ export const Layout: React.FC = () => {
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Mobile Minimal Top Bar (phones < 768px) */}
-        <header className="md:hidden sticky top-0 z-30 h-14 px-4 flex items-center justify-between bg-[var(--bg-canvas)]/88 backdrop-blur-md border-b border-[var(--border-hairline)]">
+        <header className="editorial-mobile-bar md:hidden sticky top-0 z-30 h-14 px-4 flex items-center justify-between bg-[var(--bg-canvas)]/88 backdrop-blur-md border-b border-[var(--border-hairline)]">
           <button
             type="button"
             onClick={() => navigate('/')}
@@ -413,6 +433,15 @@ export const Layout: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => navigate('/settings#appearance')}
+              aria-label="外观与画布定制"
+              title="外观与画布工坊"
+              className="p-2 rounded-lg text-[var(--ink-secondary)] hover:text-[var(--accent)] transition-colors"
+            >
+              <Palette className="w-[18px] h-[18px]" />
+            </button>
+            <button
+              type="button"
               onClick={handleQuickThemeToggle}
               aria-label="切换明暗主题"
               className="p-2 rounded-lg text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors"
@@ -441,7 +470,7 @@ export const Layout: React.FC = () => {
         {/* Mobile Bottom Navigation Bar (phones < 768px) */}
         <nav
           aria-label="移动端导航"
-          className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--bg-canvas)]/92 backdrop-blur-lg border-t border-[var(--border-hairline)] pb-safe"
+          className="editorial-mobile-bar md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--bg-canvas)]/92 backdrop-blur-lg border-t border-[var(--border-hairline)] pb-safe"
         >
           <div className="grid grid-cols-5 h-15 px-1">
             {NAV_ITEMS.map((item) => {
@@ -480,6 +509,7 @@ export const Layout: React.FC = () => {
 
       {/* Global Quick Dictionary Command Palette */}
       <QuickLookupModal open={lookupOpen} onClose={() => setLookupOpen(false)} />
+      </div>
     </div>
   );
 };

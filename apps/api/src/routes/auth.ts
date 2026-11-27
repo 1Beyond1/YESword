@@ -223,6 +223,10 @@ export function createAuthRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     const nextSettings: UserSettings = {
       ...current.settings,
       ...(data.settings ?? {}),
+      appearance: {
+        ...current.settings.appearance,
+        ...(data.settings?.appearance ?? {}),
+      },
     };
 
     db.prepare(`

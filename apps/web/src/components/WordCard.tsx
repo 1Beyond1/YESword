@@ -22,6 +22,8 @@ interface WordCardProps {
   accent: 'us' | 'uk';
   showPhonetic: boolean;
   showContextTranslation: boolean;
+  showWordTags?: boolean;
+  showExtendedBreakdown?: boolean;
   revealed: boolean;
   isRequeued?: boolean;
   onReveal: () => void;
@@ -73,6 +75,8 @@ export const WordCard: React.FC<WordCardProps> = ({
   accent,
   showPhonetic,
   showContextTranslation,
+  showWordTags = true,
+  showExtendedBreakdown = true,
   revealed,
   isRequeued,
   onReveal,
@@ -160,14 +164,15 @@ export const WordCard: React.FC<WordCardProps> = ({
           >
             {badge.label}
           </span>
-          {word.tags.slice(0, 3).map((tag) => (
-            <span
-              key={tag}
-              className="px-2 py-0.5 rounded-full text-[11px] text-[var(--ink-muted)] bg-[var(--bg-subtle)] border border-[var(--border-hairline)]"
-            >
-              {tag}
-            </span>
-          ))}
+          {showWordTags &&
+            word.tags.slice(0, 3).map((tag) => (
+              <span
+                key={tag}
+                className="px-2 py-0.5 rounded-full text-[11px] text-[var(--ink-muted)] bg-[var(--bg-subtle)] border border-[var(--border-hairline)]"
+              >
+                {tag}
+              </span>
+            ))}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -220,7 +225,7 @@ export const WordCard: React.FC<WordCardProps> = ({
 
       {/* Hero Editorial Word & Phonetic */}
       <div className="text-center py-1 sm:py-2.5">
-        <h1 className="font-serif-editorial text-4xl sm:text-[48px] font-medium tracking-[-0.025em] leading-[1.12] text-[var(--ink-primary)] break-words">
+        <h1 className="font-word-display text-4xl sm:text-[48px] font-medium tracking-[-0.025em] leading-[1.12] text-[var(--ink-primary)] break-words">
           {word.word}
         </h1>
 
@@ -390,7 +395,7 @@ export const WordCard: React.FC<WordCardProps> = ({
               </div>
 
               {/* Etymology Callout */}
-              {word.etymology && (
+              {showExtendedBreakdown && word.etymology && (
                 <div className="rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] p-4 sm:p-5">
                   <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--accent)] mb-2">
                     <Sparkles className="w-3.5 h-3.5" />
@@ -507,7 +512,8 @@ export const WordCard: React.FC<WordCardProps> = ({
               )}
 
               {/* Derivatives & Synonyms Grid */}
-              {(word.derivatives.length > 0 || word.synonyms.length > 0) && (
+              {showExtendedBreakdown &&
+                (word.derivatives.length > 0 || word.synonyms.length > 0) && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                   {word.derivatives.length > 0 && (
                     <div className="space-y-2.5">

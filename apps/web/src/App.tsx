@@ -20,6 +20,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { useAuthStore } from './store/useAuthStore';
 import { api, registerUnauthorizedHandler, reviewQueue } from './lib/api';
 import { useTheme } from './lib/theme';
+import { useAppearance } from './lib/appearance';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -36,8 +37,9 @@ const AuthBootstrap: React.FC = () => {
   const hydrated = useAuthStore((s) => s.hydrated);
   const updateUser = useAuthStore((s) => s.updateUser);
 
-  // Initialize theme system globally
+  // Initialize theme & DIY appearance engine globally
   useTheme();
+  useAppearance();
 
   useEffect(() => {
     registerUnauthorizedHandler(() => {

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_APPEARANCE_SETTINGS,
   computeNextFsrsState,
   progressToFsrsState,
   type RatingKey,
@@ -88,6 +89,43 @@ const RATING_CONFIG: {
   },
 ];
 
+const THREE_WAY_CONFIG: {
+  key: RatingKey;
+  shortcut: string;
+  label: string;
+  sublabel: string;
+  toneClass: string;
+  badgeClass: string;
+}[] = [
+  {
+    key: 'again',
+    shortcut: '1',
+    label: '不认识',
+    sublabel: '稍后再见',
+    toneClass:
+      'hover:border-[var(--clay)]/45 hover:bg-[var(--clay-soft)]/70 focus-visible:border-[var(--clay)]',
+    badgeClass: 'text-[var(--clay)] bg-[var(--clay-soft)]',
+  },
+  {
+    key: 'hard',
+    shortcut: '2',
+    label: '模糊',
+    sublabel: '略有印象',
+    toneClass:
+      'hover:border-[var(--ochre)]/45 hover:bg-[var(--ochre-soft)]/70 focus-visible:border-[var(--ochre)]',
+    badgeClass: 'text-[var(--ochre)] bg-[var(--ochre-soft)]',
+  },
+  {
+    key: 'good',
+    shortcut: '3',
+    label: '认识',
+    sublabel: '记住释义',
+    toneClass:
+      'hover:border-[var(--sage)]/45 hover:bg-[var(--sage-soft)]/75 focus-visible:border-[var(--sage)]',
+    badgeClass: 'text-[var(--sage)] bg-[var(--sage-soft)]',
+  },
+];
+
 let queueSeq = 0;
 
 export const StudyPage: React.FC = () => {
@@ -104,6 +142,11 @@ export const StudyPage: React.FC = () => {
     showPhonetic: true,
     showContextTranslation: false,
     theme: 'light' as const,
+    appearance: DEFAULT_APPEARANCE_SETTINGS,
+  };
+  const appearance = {
+    ...DEFAULT_APPEARANCE_SETTINGS,
+    ...(settings.appearance ?? {}),
   };
 
   const [queue, setQueue] = useState<SessionQueueItem[]>([]);
@@ -828,6 +871,8 @@ export const StudyPage: React.FC = () => {
                 accent={settings.accent}
                 showPhonetic={settings.showPhonetic}
                 showContextTranslation={settings.showContextTranslation}
+                showWordTags={appearance.showWordTags}
+                showExtendedBreakdown={appearance.showExtendedBreakdown}
                 revealed={revealed}
                 isRequeued={currentItem.isRequeued}
                 onReveal={() => setRevealed(true)}
@@ -840,7 +885,7 @@ export const StudyPage: React.FC = () => {
           </AnimatePresence>
 
           {/* Sticky Bottom FSRS Action Bar (always reachable across phone, tablet & laptop) */}
-          <div className="sticky bottom-[66px] md:bottom-3 z-20 -mx-2 px-2 py-2 rounded-2xl bg-[var(--bg-canvas)]/92 backdrop-blur-md">
+          <div className="study-sticky-bar sticky bottom-[66px] md:bottom-3 z-20 -mx-2 px-2 py-2 rounded-2xl bg-[var(--bg-canvas)]/92 backdrop-blur-md">
             {!revealed ? (
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                 <button
@@ -854,6 +899,71 @@ export const StudyPage: React.FC = () => {
                   </kbd>
                 </button>
               </div>
+            ) : appearance.ratingStyle === 'pills' ? (
+              <motion.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16 }}
+                className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+              >
+                {RATING_CONFIG.map((cfg) => (
+                  <button
+                    key={cfg.key}
+                    type="button"
+                    onClick={() => handleRate(cfg.key)}
+                    className={`paper-card rounded-full px-3.5 py-2.5 flex items-center justify-between gap-2 transition-all active:scale-[0.98] ${cfg.toneClass}`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <kbd className="hidden sm:inline-flex items-center justify-center w-4 h-4 rounded-full bg-[var(--bg-subtle)] font-mono-num text-[10px] text-[var(--ink-muted)] shrink-0">
+                        {cfg.shortcut}
+                      </kbd>
+                      <span className="text-sm font-medium text-[var(--ink-primary)] truncate">
+                        {cfg.label}
+                      </span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-mono-num text-[11px] font-medium shrink-0 ${cfg.badgeClass}`}
+                    >
+                      {currentItem.word.intervals[cfg.key]}
+                    </span>
+                  </button>
+                ))}
+              </motion.div>
+            ) : appearance.ratingStyle === 'three-way' ? (
+              <motion.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16 }}
+                className="grid grid-cols-3 gap-2.5"
+              >
+                {THREE_WAY_CONFIG.map((cfg) => (
+                  <button
+                    key={cfg.key}
+                    type="button"
+                    onClick={() => handleRate(cfg.key)}
+                    className={`group paper-card rounded-xl px-3 sm:px-4 py-3.5 text-center transition-all active:scale-[0.98] ${cfg.toneClass}`}
+                  >
+                    <div className="flex items-center justify-center gap-1.5">
+                      <span className="text-[15px] sm:text-base font-medium text-[var(--ink-primary)]">
+                        {cfg.label}
+                      </span>
+                      <kbd className="hidden sm:inline-flex items-center justify-center w-5 h-5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-num text-[11px] text-[var(--ink-muted)]">
+                        {cfg.shortcut}
+                      </kbd>
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-center gap-1.5">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-md font-mono-num text-[11px] font-medium ${cfg.badgeClass}`}
+                      >
+                        {currentItem.word.intervals[cfg.key]}
+                      </span>
+                      <span className="hidden sm:inline text-[11px] text-[var(--ink-muted)]">
+                        {cfg.sublabel}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </motion.div>
             ) : (
               <motion.div
                 initial={{ opacity: 0, y: 6 }}

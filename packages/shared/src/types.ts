@@ -1,3 +1,42 @@
+export type AccentPalette = 'terracotta' | 'sage' | 'indigo' | 'plum' | 'ink';
+export type WordFontStyle = 'serif' | 'sans' | 'mono';
+export type CardSurfaceStyle = 'editorial' | 'minimal' | 'soft';
+export type RatingBarStyle = 'cards' | 'pills' | 'three-way';
+export type BackgroundPreset =
+  | 'none'
+  | 'warm-mist'
+  | 'sage-breeze'
+  | 'kyoto-dusk'
+  | 'nordic-sea'
+  | 'ink-night'
+  | 'custom';
+
+export interface AppearanceSettings {
+  accentPalette: AccentPalette;
+  wordFont: WordFontStyle;
+  cardSurface: CardSurfaceStyle;
+  ratingStyle: RatingBarStyle;
+  backgroundPreset: BackgroundPreset;
+  bgBlur: number;
+  bgDim: number;
+  cardOpacity: number;
+  showWordTags: boolean;
+  showExtendedBreakdown: boolean;
+}
+
+export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
+  accentPalette: 'terracotta',
+  wordFont: 'serif',
+  cardSurface: 'editorial',
+  ratingStyle: 'cards',
+  backgroundPreset: 'none',
+  bgBlur: 6,
+  bgDim: 18,
+  cardOpacity: 88,
+  showWordTags: true,
+  showExtendedBreakdown: true,
+};
+
 export interface UserSettings {
   dailyNewLimit: number;
   dailyReviewLimit: number;
@@ -6,6 +45,7 @@ export interface UserSettings {
   showPhonetic: boolean;
   showContextTranslation: boolean;
   theme: 'light' | 'dark' | 'system';
+  appearance: AppearanceSettings;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -16,6 +56,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   showPhonetic: true,
   showContextTranslation: false,
   theme: 'light',
+  appearance: DEFAULT_APPEARANCE_SETTINGS,
 };
 
 export interface UserProfile {

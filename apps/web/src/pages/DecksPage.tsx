@@ -480,7 +480,7 @@ export const DecksPage: React.FC = () => {
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-2.5 flex-wrap">
-                      <span className="font-serif-editorial text-[19px] font-medium text-[var(--ink-primary)] group-hover:text-[var(--accent)] transition-colors">
+                      <span className="font-word-display text-[19px] font-medium text-[var(--ink-primary)] group-hover:text-[var(--accent)] transition-colors">
                         {word.word}
                       </span>
                       {phonetic && (

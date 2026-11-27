@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  DEFAULT_APPEARANCE_SETTINGS,
   DEFAULT_USER_SETTINGS,
   previewFsrsIntervals,
   progressToFsrsState,
+  type AppearanceSettings,
   type CardState,
   type DeckSummary,
   type StudyWordItem,
@@ -36,6 +38,66 @@ export function safeParseJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
+const VALID_ACCENTS = new Set(['terracotta', 'sage', 'indigo', 'plum', 'ink']);
+const VALID_FONTS = new Set(['serif', 'sans', 'mono']);
+const VALID_SURFACES = new Set(['editorial', 'minimal', 'soft']);
+const VALID_RATINGS = new Set(['cards', 'pills', 'three-way']);
+const VALID_BGS = new Set([
+  'none',
+  'warm-mist',
+  'sage-breeze',
+  'kyoto-dusk',
+  'nordic-sea',
+  'ink-night',
+  'custom',
+]);
+
+export function parseAppearanceSettings(raw: unknown): AppearanceSettings {
+  const src = raw && typeof raw === 'object' ? (raw as Partial<AppearanceSettings>) : {};
+  return {
+    accentPalette:
+      typeof src.accentPalette === 'string' && VALID_ACCENTS.has(src.accentPalette)
+        ? src.accentPalette
+        : DEFAULT_APPEARANCE_SETTINGS.accentPalette,
+    wordFont:
+      typeof src.wordFont === 'string' && VALID_FONTS.has(src.wordFont)
+        ? src.wordFont
+        : DEFAULT_APPEARANCE_SETTINGS.wordFont,
+    cardSurface:
+      typeof src.cardSurface === 'string' && VALID_SURFACES.has(src.cardSurface)
+        ? src.cardSurface
+        : DEFAULT_APPEARANCE_SETTINGS.cardSurface,
+    ratingStyle:
+      typeof src.ratingStyle === 'string' && VALID_RATINGS.has(src.ratingStyle)
+        ? src.ratingStyle
+        : DEFAULT_APPEARANCE_SETTINGS.ratingStyle,
+    backgroundPreset:
+      typeof src.backgroundPreset === 'string' && VALID_BGS.has(src.backgroundPreset)
+        ? src.backgroundPreset
+        : DEFAULT_APPEARANCE_SETTINGS.backgroundPreset,
+    bgBlur:
+      typeof src.bgBlur === 'number' && Number.isFinite(src.bgBlur)
+        ? Math.min(24, Math.max(0, Math.round(src.bgBlur)))
+        : DEFAULT_APPEARANCE_SETTINGS.bgBlur,
+    bgDim:
+      typeof src.bgDim === 'number' && Number.isFinite(src.bgDim)
+        ? Math.min(65, Math.max(0, Math.round(src.bgDim)))
+        : DEFAULT_APPEARANCE_SETTINGS.bgDim,
+    cardOpacity:
+      typeof src.cardOpacity === 'number' && Number.isFinite(src.cardOpacity)
+        ? Math.min(100, Math.max(65, Math.round(src.cardOpacity)))
+        : DEFAULT_APPEARANCE_SETTINGS.cardOpacity,
+    showWordTags:
+      typeof src.showWordTags === 'boolean'
+        ? src.showWordTags
+        : DEFAULT_APPEARANCE_SETTINGS.showWordTags,
+    showExtendedBreakdown:
+      typeof src.showExtendedBreakdown === 'boolean'
+        ? src.showExtendedBreakdown
+        : DEFAULT_APPEARANCE_SETTINGS.showExtendedBreakdown,
+  };
+}
+
 export function parseUserSettings(raw: unknown): UserSettings {
   const parsed = safeParseJson<Partial<UserSettings>>(raw, {});
   return {
@@ -64,6 +126,7 @@ export function parseUserSettings(raw: unknown): UserSettings {
       parsed.theme === 'dark' || parsed.theme === 'system' || parsed.theme === 'light'
         ? parsed.theme
         : DEFAULT_USER_SETTINGS.theme,
+    appearance: parseAppearanceSettings(parsed.appearance),
   };
 }
 

@@ -288,7 +288,7 @@ describe('YESword API Integration Suite (v0.3.0)', () => {
     });
   }
 
-  it('GET /api/health reports v0.3.0 version and configured timezone', async () => {
+  it('GET /api/health reports v0.4.0 version and configured timezone', async () => {
     const res = await req('/api/health');
     assert.equal(res.status, 200);
     const body = (await res.json()) as {
@@ -298,7 +298,7 @@ describe('YESword API Integration Suite (v0.3.0)', () => {
       timezone: string;
     };
     assert.equal(body.ok, true);
-    assert.equal(body.version, '0.3.0');
+    assert.equal(body.version, '0.4.0');
     assert.equal(body.inviteRequired, false);
     assert.equal(body.timezone, 'Asia/Shanghai');
   });
@@ -439,6 +439,15 @@ describe('YESword API Integration Suite (v0.3.0)', () => {
           dailyNewLimit: 25,
           accent: 'uk',
           showContextTranslation: true,
+          appearance: {
+            accentPalette: 'sage',
+            wordFont: 'sans',
+            cardSurface: 'soft',
+            ratingStyle: 'pills',
+            backgroundPreset: 'kyoto-dusk',
+            bgBlur: 10,
+            cardOpacity: 82,
+          },
         },
       }),
     });
@@ -449,6 +458,31 @@ describe('YESword API Integration Suite (v0.3.0)', () => {
     assert.equal(patchBody.user.settings.dailyNewLimit, 25);
     assert.equal(patchBody.user.settings.accent, 'uk');
     assert.equal(patchBody.user.settings.dailyReviewLimit, 60);
+    assert.equal(patchBody.user.settings.appearance.accentPalette, 'sage');
+    assert.equal(patchBody.user.settings.appearance.wordFont, 'sans');
+    assert.equal(patchBody.user.settings.appearance.ratingStyle, 'pills');
+    assert.equal(patchBody.user.settings.appearance.backgroundPreset, 'kyoto-dusk');
+    assert.equal(patchBody.user.settings.appearance.bgBlur, 10);
+    assert.equal(patchBody.user.settings.appearance.cardOpacity, 82);
+    assert.equal(patchBody.user.settings.appearance.showWordTags, true);
+
+    // Partial appearance update must preserve previously saved appearance fields
+    const patch2Res = await req('/api/auth/me', {
+      method: 'PATCH',
+      authToken: token,
+      body: JSON.stringify({
+        settings: {
+          appearance: {
+            showWordTags: false,
+          },
+        },
+      }),
+    });
+    assert.equal(patch2Res.status, 200);
+    const patch2Body = (await patch2Res.json()) as { user: UserProfile };
+    assert.equal(patch2Body.user.settings.appearance.accentPalette, 'sage');
+    assert.equal(patch2Body.user.settings.appearance.backgroundPreset, 'kyoto-dusk');
+    assert.equal(patch2Body.user.settings.appearance.showWordTags, false);
   });
 
   it('changes password for personal accounts and blocks demo account password changes', async () => {
