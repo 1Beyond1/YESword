@@ -1,15 +1,31 @@
 import React, { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { X, Volume2, Star, Sparkles, BookMarked, Clock, Activity } from 'lucide-react';
+import {
+  X,
+  Volume2,
+  Star,
+  Sparkles,
+  BookMarked,
+  Clock,
+  Activity,
+  CheckCheck,
+  StickyNote,
+  PenLine,
+  Check,
+} from 'lucide-react';
 import type { StudyWordItem } from '@yesword/shared';
+import { api, ApiError } from '../lib/api';
 import { playWordAudio, speakExampleSentence } from '../lib/audio';
 import { renderHighlightedSentence, stripLeadingPos } from '../lib/wordMatch';
+import { toast } from '../store/useToastStore';
 
 interface WordDetailModalProps {
   word: StudyWordItem | null;
   accent: 'us' | 'uk';
   onClose: () => void;
   onToggleFavorite: (wordId: string) => void;
+  onWordUpdated?: (updated: StudyWordItem) => void;
 }
 
 function formatDueRelative(dueAt: string): string {
@@ -28,18 +44,47 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
   accent,
   onClose,
   onToggleFavorite,
+  onWordUpdated,
 }) => {
+  const queryClient = useQueryClient();
   const [playingAccent, setPlayingAccent] = useState<'us' | 'uk' | null>(null);
   const [playingSentenceIdx, setPlayingSentenceIdx] = useState<number | null>(null);
+
+  // Personal memory note state
+  const [editingNote, setEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+
+  // One-click master / unmaster state
+  const [togglingMaster, setTogglingMaster] = useState(false);
+
+  useEffect(() => {
+    setEditingNote(false);
+    setNoteDraft(word?.progress?.note ?? '');
+  }, [word?.id]);
+
+  useEffect(() => {
+    if (!editingNote) {
+      setNoteDraft(word?.progress?.note ?? '');
+    }
+  }, [word?.progress?.note, editingNote]);
 
   useEffect(() => {
     if (!word) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (editingNote) {
+          setEditingNote(false);
+          setNoteDraft(word.progress?.note ?? '');
+        } else {
+          onClose();
+        }
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [word, onClose]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [word, editingNote, onClose]);
 
   const handlePlay = async (targetAccent: 'us' | 'uk') => {
     if (!word) return;
@@ -60,11 +105,86 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
     }
   };
 
+  const handleToggleMaster = async () => {
+    if (!word || togglingMaster) return;
+    const nextMastered = !(word.progress?.isMastered ?? false);
+    setTogglingMaster(true);
+    try {
+      const res = await api.masterWord(word.id, nextMastered);
+      const updated: StudyWordItem = {
+        ...word,
+        isNew: false,
+        progress: res.progress,
+        intervals: res.intervals,
+      };
+      onWordUpdated?.(updated);
+      toast.success(
+        nextMastered
+          ? `已将「${word.word}」标为已掌握`
+          : `已将「${word.word}」重新加入学习队列`
+      );
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['decks'] }),
+        queryClient.invalidateQueries({ queryKey: ['deck-words'] }),
+        queryClient.invalidateQueries({ queryKey: ['favorites'] }),
+        queryClient.invalidateQueries({ queryKey: ['stats-overview'] }),
+        queryClient.invalidateQueries({ queryKey: ['study-session'] }),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '操作失败，请稍后重试');
+    } finally {
+      setTogglingMaster(false);
+    }
+  };
+
+  const handleSaveNote = async () => {
+    if (!word || savingNote) return;
+    const trimmed = noteDraft.trim();
+    setSavingNote(true);
+    try {
+      const res = await api.saveWordNote(word.id, trimmed);
+      const updated: StudyWordItem = {
+        ...word,
+        progress: word.progress
+          ? { ...word.progress, note: res.note }
+          : {
+              wordId: word.id,
+              state: 'new',
+              stability: 0,
+              difficulty: 0,
+              elapsedDays: 0,
+              scheduledDays: 0,
+              reps: 0,
+              lapses: 0,
+              dueAt: new Date().toISOString(),
+              lastReviewAt: null,
+              isFavorite: false,
+              isMastered: false,
+              note: res.note,
+            },
+      };
+      onWordUpdated?.(updated);
+      setEditingNote(false);
+      toast.success(res.note ? '助记笔记已保存' : '助记笔记已清空');
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['deck-words'] }),
+        queryClient.invalidateQueries({ queryKey: ['favorites'] }),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '保存笔记失败');
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const isMastered = word?.progress?.isMastered ?? false;
+  const savedNote = word?.progress?.note ?? '';
+
   return (
     <AnimatePresence>
       {word && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label={`词条详情 ${word.word}`}
@@ -89,7 +209,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
           >
             {/* Header */}
             <div className="flex items-start justify-between gap-4">
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap mb-1.5">
                   {word.tags.map((tag) => (
                     <span
@@ -99,19 +219,36 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                       {tag}
                     </span>
                   ))}
-                  {word.progress?.isMastered && (
+                  {isMastered && (
                     <span className="px-2 py-0.5 rounded-full text-[11px] bg-[var(--sage-soft)] text-[var(--sage)] font-medium">
                       已掌握
                     </span>
                   )}
                 </div>
 
-                <h2 className="font-serif-editorial text-3xl sm:text-4xl font-medium tracking-[-0.02em] text-[var(--ink-primary)]">
+                <h2 className="font-serif-editorial text-3xl sm:text-4xl font-medium tracking-[-0.02em] text-[var(--ink-primary)] break-words">
                   {word.word}
                 </h2>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={togglingMaster}
+                  onClick={() => void handleToggleMaster()}
+                  title={isMastered ? '重新加入学习队列' : '标为已掌握（90天内不再打扰）'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-medium transition-colors disabled:opacity-50 ${
+                    isMastered
+                      ? 'bg-[var(--sage-soft)] border-[var(--sage)]/35 text-[var(--sage)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+                      : 'border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--sage)] hover:bg-[var(--sage-soft)] hover:border-[var(--sage)]/35'
+                  }`}
+                >
+                  <CheckCheck className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {isMastered ? '重新学习' : '标为已掌握'}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => onToggleFavorite(word.id)}
@@ -121,11 +258,13 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                       : 'border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]'
                   }`}
                   aria-label="收藏"
+                  title={word.progress?.isFavorite ? '取消收藏' : '收藏到生词本'}
                 >
                   <Star
                     className={`w-4 h-4 ${word.progress?.isFavorite ? 'fill-current' : ''}`}
                   />
                 </button>
+
                 <button
                   type="button"
                   onClick={onClose}
@@ -268,6 +407,85 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                 </p>
               </div>
             )}
+
+            {/* Personal Memory Note */}
+            <div className="mt-6 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-4">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                  <StickyNote className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>My Note · 我的助记笔记</span>
+                </div>
+                {!editingNote && savedNote && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingNote(true)}
+                    className="inline-flex items-center gap-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--accent)] transition-colors"
+                  >
+                    <PenLine className="w-3 h-3" />
+                    编辑
+                  </button>
+                )}
+              </div>
+
+              {editingNote ? (
+                <div className="space-y-2.5">
+                  <textarea
+                    rows={3}
+                    maxLength={300}
+                    autoFocus
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSaveNote();
+                      }
+                    }}
+                    placeholder="记下你的联想、形近词对比或易混语境（最多 300 字）…"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--accent)] focus:outline-none text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] resize-none leading-relaxed"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono-num text-[11px] text-[var(--ink-muted)]">
+                      {noteDraft.length} / 300
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingNote(false);
+                          setNoteDraft(savedNote);
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] transition-colors"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingNote}
+                        onClick={() => void handleSaveNote()}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium transition-colors disabled:opacity-60"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        {savingNote ? '保存中…' : '保存笔记'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : savedNote ? (
+                <p className="text-[13.5px] leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
+                  {savedNote}
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setEditingNote(true)}
+                  className="text-xs text-[var(--ink-muted)] hover:text-[var(--accent)] transition-colors"
+                >
+                  + 添加个人助记笔记（词根联想、易混辨析…）
+                </button>
+              )}
+            </div>
 
             {/* Derivatives & Synonyms */}
             {word.derivatives.length > 0 && (

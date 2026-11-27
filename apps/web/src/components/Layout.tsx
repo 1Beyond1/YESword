@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -16,8 +16,10 @@ import {
   CloudOff,
   RefreshCw,
   ChevronRight,
+  Search,
 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
+import { QuickLookupModal } from './QuickLookupModal';
 import { api, reviewQueue, usePendingSyncStatus } from '../lib/api';
 import { useAuthStore } from '../store/useAuthStore';
 import { useTheme } from '../lib/theme';
@@ -72,6 +74,19 @@ export const Layout: React.FC = () => {
       return false;
     }
   });
+  const [lookupOpen, setLookupOpen] = useState(false);
+
+  // Global Cmd/Ctrl + K Quick Dictionary Palette shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setLookupOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const { data: decksData } = useQuery({
     queryKey: ['decks'],
@@ -155,6 +170,29 @@ export const Layout: React.FC = () => {
               <PanelLeftOpen className="w-4 h-4" />
             ) : (
               <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+        </div>
+
+        {/* Quick Dictionary Lookup Trigger (Desktop expanded & Tablet/Collapsed icon) */}
+        <div className="px-2.5 lg:px-3 mb-2.5">
+          <button
+            type="button"
+            onClick={() => setLookupOpen(true)}
+            title="快速查词 (⌘K)"
+            aria-label="快速查词"
+            className={`w-full flex items-center gap-2.5 py-2 rounded-xl bg-[var(--bg-surface)]/80 hover:bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors justify-center px-0 ${
+              collapsed ? 'lg:justify-center lg:px-0' : 'lg:justify-between lg:px-3'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Search className="w-4 h-4 text-[var(--ink-muted)] shrink-0" />
+              {!collapsed && <span className="hidden lg:inline text-[13px] truncate">快速查词</span>}
+            </span>
+            {!collapsed && (
+              <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-mono-num text-[10.5px] text-[var(--ink-muted)] shrink-0">
+                ⌘K
+              </kbd>
             )}
           </button>
         </div>
@@ -365,6 +403,15 @@ export const Layout: React.FC = () => {
             )}
             <button
               type="button"
+              onClick={() => setLookupOpen(true)}
+              aria-label="快速查词"
+              title="快速查词 (⌘K)"
+              className="p-2 rounded-lg text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors"
+            >
+              <Search className="w-[18px] h-[18px]" />
+            </button>
+            <button
+              type="button"
               onClick={handleQuickThemeToggle}
               aria-label="切换明暗主题"
               className="p-2 rounded-lg text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors"
@@ -429,6 +476,9 @@ export const Layout: React.FC = () => {
           </div>
         </nav>
       </div>
+
+      {/* Global Quick Dictionary Command Palette */}
+      <QuickLookupModal open={lookupOpen} onClose={() => setLookupOpen(false)} />
     </div>
   );
 };

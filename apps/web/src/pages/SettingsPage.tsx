@@ -11,6 +11,13 @@ import {
   RefreshCw,
   LogOut,
   Check,
+  ShieldCheck,
+  Download,
+  FileSpreadsheet,
+  FileJson,
+  Eye,
+  EyeOff,
+  Loader2,
 } from 'lucide-react';
 import type { UserSettings } from '@yesword/shared';
 import { api, ApiError, reviewQueue, usePendingSyncStatus } from '../lib/api';
@@ -80,6 +87,14 @@ export const SettingsPage: React.FC = () => {
   const [savingPlan, setSavingPlan] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState(false);
+
+  // Security & Data Export state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'json' | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -176,6 +191,61 @@ export const SettingsPage: React.FC = () => {
     toast.info('已退出登录');
     navigate('/auth', { replace: true });
   };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentPassword || !newPassword) {
+      toast.warning('请完整填写当前密码与新密码');
+      return;
+    }
+    if (newPassword.length < 6) {
+      toast.warning('新密码长度至少为 6 位');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast.warning('两次输入的新密码不一致');
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      toast.success('登录密码已更新');
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '修改密码失败，请核对当前密码');
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
+  const handleExport = async (format: 'csv' | 'json') => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      const { blob, filename } = await api.exportUserData(format);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success(
+        format === 'csv'
+          ? `已导出词表 CSV (${filename})`
+          : `已导出完整备份 JSON (${filename})`
+      );
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '导出数据失败，请稍后重试');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const isDemoAccount = user?.username.toLowerCase() === 'demo';
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-6 sm:pt-9 space-y-6">
@@ -490,7 +560,159 @@ export const SettingsPage: React.FC = () => {
         </div>
       </section>
 
-      {/* 5. PWA & Sync Utility */}
+      {/* 5. Account Security & Data Export */}
+      <section className="paper-card rounded-2xl p-5 sm:p-7 space-y-6">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-[var(--accent)]" />
+          <h2 className="font-serif-editorial text-lg font-medium">账号安全与数据导出</h2>
+        </div>
+
+        {/* Change Password Compact Form */}
+        <div className="space-y-3.5 pb-6 border-b border-[var(--border-hairline)]">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <div className="text-sm font-medium text-[var(--ink-primary)]">修改登录密码</div>
+              <div className="text-xs text-[var(--ink-muted)] mt-0.5">
+                {isDemoAccount
+                  ? '当前为公共演示账号（demo），建议注册专属个人账号以自定义密码与独立保存数据'
+                  : '定期更新密码以保障个人词库与学习进度安全'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowPasswords((v) => !v)}
+              className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition-colors"
+            >
+              {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span>{showPasswords ? '隐藏密码' : '显示密码'}</span>
+            </button>
+          </div>
+
+          {isDemoAccount && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-[var(--ochre-soft)] border border-[var(--ochre)]/25 text-xs text-[var(--ochre)] leading-relaxed">
+              内置演示账号 <span className="font-mono-num font-medium">demo</span> 受只读保护，服务端可能会拒绝修改其密码。
+            </div>
+          )}
+
+          <form onSubmit={handleChangePassword} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                type={showPasswords ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="当前密码"
+                className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:border-[var(--accent)] focus:outline-none text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+              <input
+                type={showPasswords ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="新密码（至少 6 位）"
+                className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:border-[var(--accent)] focus:outline-none text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+              <input
+                type={showPasswords ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="确认新密码"
+                className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] focus:border-[var(--accent)] focus:outline-none text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={changingPassword || !currentPassword || !newPassword || !confirmPassword}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--bg-subtle)] hover:bg-[var(--accent)] hover:text-white border border-[var(--border-hairline)] hover:border-[var(--accent)] text-xs font-medium text-[var(--ink-primary)] transition-colors disabled:opacity-50"
+              >
+                {changingPassword ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    正在更新…
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    更新登录密码
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+
+        {/* Export Learning Data */}
+        <div className="space-y-3">
+          <div>
+            <div className="flex items-center gap-1.5 text-sm font-medium text-[var(--ink-primary)]">
+              <Download className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span>导出个人学习数据</span>
+            </div>
+            <p className="text-xs text-[var(--ink-muted)] mt-0.5 leading-relaxed">
+              随时带走你的全部记忆进度、收藏词条、个人助记笔记与打卡历史，真正拥有自己的数据。
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={() => void handleExport('csv')}
+              className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-left transition-colors disabled:opacity-55 group"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2 rounded-lg bg-[var(--sage-soft)] text-[var(--sage)] shrink-0">
+                  <FileSpreadsheet className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-[13px] font-medium text-[var(--ink-primary)] truncate">
+                    导出词表 CSV
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                    适配 Anki / Excel 表格
+                  </div>
+                </div>
+              </div>
+              {exportingFormat === 'csv' ? (
+                <Loader2 className="w-4 h-4 text-[var(--accent)] animate-spin shrink-0" />
+              ) : (
+                <Download className="w-4 h-4 text-[var(--ink-muted)] group-hover:text-[var(--accent)] shrink-0 transition-colors" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={() => void handleExport('json')}
+              className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-left transition-colors disabled:opacity-55 group"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] shrink-0">
+                  <FileJson className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-[13px] font-medium text-[var(--ink-primary)] truncate">
+                    导出完整备份 JSON
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                    含 FSRS 参数、笔记与打卡记录
+                  </div>
+                </div>
+              </div>
+              {exportingFormat === 'json' ? (
+                <Loader2 className="w-4 h-4 text-[var(--accent)] animate-spin shrink-0" />
+              ) : (
+                <Download className="w-4 h-4 text-[var(--ink-muted)] group-hover:text-[var(--accent)] shrink-0 transition-colors" />
+              )}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 6. PWA & Sync Utility */}
       <section className="paper-card rounded-2xl p-5 sm:p-7 space-y-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2">

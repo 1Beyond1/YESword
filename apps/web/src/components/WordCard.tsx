@@ -1,6 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Volume2, Star, Eye, EyeOff, BookMarked, Sparkles, ChevronDown } from 'lucide-react';
+import {
+  Volume2,
+  Star,
+  Eye,
+  EyeOff,
+  BookMarked,
+  Sparkles,
+  ChevronDown,
+  CheckCheck,
+  StickyNote,
+  PenLine,
+  Check,
+} from 'lucide-react';
 import type { StudyWordItem } from '@yesword/shared';
 import { playWordAudio, speakExampleSentence } from '../lib/audio';
 import { renderHighlightedSentence, stripLeadingPos } from '../lib/wordMatch';
@@ -15,6 +27,8 @@ interface WordCardProps {
   onReveal: () => void;
   onToggleFavorite: (wordId: string) => void;
   onToggleAccent: () => void;
+  onMasterWord?: (wordId: string) => void;
+  onSaveNote?: (wordId: string, note: string) => Promise<void> | void;
 }
 
 function getCardStatusBadge(word: StudyWordItem, isRequeued?: boolean) {
@@ -64,13 +78,36 @@ export const WordCard: React.FC<WordCardProps> = ({
   onReveal,
   onToggleFavorite,
   onToggleAccent,
+  onMasterWord,
+  onSaveNote,
 }) => {
   const [speakingWord, setSpeakingWord] = useState(false);
   const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
   const [peekTranslation, setPeekTranslation] = useState(false);
 
-  const phonetic = accent === 'uk' ? word.phoneticUk || word.phoneticUs : word.phoneticUs || word.phoneticUk;
+  // Personal memory note inline editor state
+  const [editingNote, setEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState(word.progress?.note ?? '');
+  const [savingNote, setSavingNote] = useState(false);
+
+  // Safely reset local state whenever the active word changes
+  useEffect(() => {
+    setPeekTranslation(false);
+    setEditingNote(false);
+    setNoteDraft(word.progress?.note ?? '');
+  }, [word.id]);
+
+  // Keep draft synced if note updates externally while not editing
+  useEffect(() => {
+    if (!editingNote) {
+      setNoteDraft(word.progress?.note ?? '');
+    }
+  }, [word.progress?.note, editingNote]);
+
+  const phonetic =
+    accent === 'uk' ? word.phoneticUk || word.phoneticUs : word.phoneticUs || word.phoneticUk;
   const isFavorite = word.progress?.isFavorite ?? false;
+  const savedNote = word.progress?.note ?? '';
   const badge = getCardStatusBadge(word, isRequeued);
   const translationVisible = revealed || showContextTranslation || peekTranslation;
 
@@ -91,6 +128,18 @@ export const WordCard: React.FC<WordCardProps> = ({
       await speakExampleSentence(text, accent);
     } finally {
       setSpeakingIdx((curr) => (curr === idx ? null : curr));
+    }
+  };
+
+  const handleCommitNote = async (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!onSaveNote || savingNote) return;
+    setSavingNote(true);
+    try {
+      await onSaveNote(word.id, noteDraft.trim());
+      setEditingNote(false);
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -133,6 +182,22 @@ export const WordCard: React.FC<WordCardProps> = ({
           >
             {accent === 'us' ? 'US 美' : 'UK 英'}
           </button>
+
+          {onMasterWord && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMasterWord(word.id);
+              }}
+              aria-label="标熟该词"
+              title="已完全掌握，不再反复出现 (K)"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--sage)] hover:bg-[var(--sage-soft)] hover:border-[var(--sage)]/35 text-xs transition-all"
+            >
+              <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline font-medium">标熟</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -334,6 +399,110 @@ export const WordCard: React.FC<WordCardProps> = ({
                   <p className="text-[14px] leading-[1.7] text-[var(--ink-primary)]">
                     {word.etymology}
                   </p>
+                </div>
+              )}
+
+              {/* Personal Memory Note Section */}
+              {onSaveNote && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={
+                    savedNote || editingNote
+                      ? 'rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] p-4'
+                      : ''
+                  }
+                >
+                  {editingNote ? (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                        <StickyNote className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        <span>我的助记笔记</span>
+                      </div>
+                      <textarea
+                        rows={2}
+                        maxLength={300}
+                        autoFocus
+                        value={noteDraft}
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setEditingNote(false);
+                            setNoteDraft(savedNote);
+                          } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleCommitNote();
+                          }
+                        }}
+                        placeholder="写下联想记忆、形近词对比或容易弄混的语境（最多 300 字）…"
+                        className="w-full px-3 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] focus:border-[var(--accent)] focus:outline-none text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] resize-none leading-relaxed"
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono-num text-[11px] text-[var(--ink-muted)]">
+                          {noteDraft.length} / 300
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingNote(false);
+                              setNoteDraft(savedNote);
+                            }}
+                            className="px-3 py-1 rounded-lg text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] transition-colors"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingNote}
+                            onClick={(e) => void handleCommitNote(e)}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium transition-colors disabled:opacity-60"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            {savingNote ? '保存中…' : '保存'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : savedNote ? (
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--ink-muted)]">
+                          <StickyNote className="w-3.5 h-3.5 text-[var(--accent)]" />
+                          <span>我的助记笔记</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingNote(true);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--accent)] transition-colors"
+                        >
+                          <PenLine className="w-3 h-3" />
+                          编辑
+                        </button>
+                      </div>
+                      <p className="text-[13.5px] leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
+                        {savedNote}
+                      </p>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingNote(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)] hover:text-[var(--accent)] transition-colors"
+                    >
+                      <StickyNote className="w-3.5 h-3.5" />
+                      <span>+ 添加个人助记笔记</span>
+                    </button>
+                  )}
                 </div>
               )}
 

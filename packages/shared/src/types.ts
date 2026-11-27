@@ -108,6 +108,7 @@ export interface UserWordProgressDTO {
   lastReviewAt: string | null;
   isFavorite: boolean;
   isMastered: boolean;
+  note: string;
 }
 
 export interface StudyWordItem extends WordDetail {
@@ -156,10 +157,26 @@ export interface PracticeItem {
   distractors: PracticeDistractor[];
 }
 
+export type PracticeSource = 'deck' | 'favorites' | 'mistakes';
+
 export interface PracticeSessionResponse {
   mode: 'spelling' | 'listening';
+  source: PracticeSource;
   deckTitle: string;
   items: PracticeItem[];
+}
+
+export interface GlobalWordSearchResponse {
+  query: string;
+  words: StudyWordItem[];
+}
+
+export interface UndoReviewResponse {
+  undoneWordId: string;
+  word: StudyWordItem;
+  todayReviewed: number;
+  todayNewLearned: number;
+  streakDays: number;
 }
 
 export interface DeckWordsResponse {

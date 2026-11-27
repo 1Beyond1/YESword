@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   RefreshCw,
   BookOpen,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -22,7 +23,7 @@ import {
 } from '@yesword/shared';
 import { WordCard } from '../components/WordCard';
 import { SharePosterModal } from '../components/SharePosterModal';
-import { api, reviewQueue } from '../lib/api';
+import { api, ApiError, reviewQueue } from '../lib/api';
 import { playWordAudio, preloadWordAudio } from '../lib/audio';
 import { useAuthStore } from '../store/useAuthStore';
 import { toast } from '../store/useToastStore';
@@ -31,6 +32,14 @@ interface SessionQueueItem {
   key: string;
   word: StudyWordItem;
   isRequeued?: boolean;
+}
+
+interface StudyActionRecord {
+  type: 'review' | 'master';
+  word: StudyWordItem;
+  wasRequeued?: boolean;
+  rating?: RatingKey;
+  requeuedKey?: string;
 }
 
 const RATING_CONFIG: {
@@ -98,6 +107,8 @@ export const StudyPage: React.FC = () => {
   };
 
   const [queue, setQueue] = useState<SessionQueueItem[]>([]);
+  const [actionHistory, setActionHistory] = useState<StudyActionRecord[]>([]);
+  const [undoing, setUndoing] = useState(false);
   const [initialTotal, setInitialTotal] = useState(0);
   const [completedCount, setCompletedCount] = useState(0);
   const [sessionReviewed, setSessionReviewed] = useState(0);
@@ -142,6 +153,7 @@ export const StudyPage: React.FC = () => {
       word: w,
     }));
     setQueue(mapped);
+    setActionHistory([]);
     setInitialTotal(mapped.length);
     setCompletedCount(0);
     setSessionReviewed(0);
@@ -194,7 +206,6 @@ export const StudyPage: React.FC = () => {
 
   const handleToggleFavorite = useCallback(
     (wordId: string) => {
-      // Optimistic local toggle
       setQueue((prev) =>
         prev.map((item) => {
           if (item.word.id !== wordId) return item;
@@ -219,6 +230,7 @@ export const StudyPage: React.FC = () => {
                     lastReviewAt: null,
                     isFavorite: nextFav,
                     isMastered: false,
+                    note: '',
                   },
             },
           };
@@ -236,6 +248,87 @@ export const StudyPage: React.FC = () => {
         });
     },
     [queryClient]
+  );
+
+  const handleSaveNote = useCallback(
+    async (wordId: string, note: string) => {
+      try {
+        const res = await api.saveWordNote(wordId, note);
+        setQueue((prev) =>
+          prev.map((item) => {
+            if (item.word.id !== wordId) return item;
+            return {
+              ...item,
+              word: {
+                ...item.word,
+                progress: item.word.progress
+                  ? { ...item.word.progress, note: res.note }
+                  : {
+                      wordId,
+                      state: 'new',
+                      stability: 0,
+                      difficulty: 0,
+                      elapsedDays: 0,
+                      scheduledDays: 0,
+                      reps: 0,
+                      lapses: 0,
+                      dueAt: new Date().toISOString(),
+                      lastReviewAt: null,
+                      isFavorite: false,
+                      isMastered: false,
+                      note: res.note,
+                    },
+              },
+            };
+          })
+        );
+        toast.success(res.note ? '助记笔记已保存' : '助记笔记已清空');
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['deck-words'] }),
+          queryClient.invalidateQueries({ queryKey: ['favorites'] }),
+        ]);
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : '保存笔记失败');
+        throw err;
+      }
+    },
+    [queryClient]
+  );
+
+  const handleMasterWord = useCallback(
+    (wordId: string) => {
+      if (!currentItem || currentItem.word.id !== wordId) return;
+      const word = currentItem.word;
+
+      // Immediately advance queue for 0ms feel
+      setActionHistory((prev) => [
+        ...prev.slice(-19),
+        {
+          type: 'master',
+          word,
+          wasRequeued: currentItem.isRequeued,
+        },
+      ]);
+      setQueue((prev) => prev.slice(1));
+      setCompletedCount((c) => c + 1);
+      setRevealed(false);
+
+      toast.success(`已标熟「${word.word}」，90 天内不再打扰`);
+
+      api
+        .masterWord(word.id, true)
+        .then(() => {
+          void Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['decks'] }),
+            queryClient.invalidateQueries({ queryKey: ['stats-overview'] }),
+            queryClient.invalidateQueries({ queryKey: ['deck-words'] }),
+          ]);
+        })
+        .catch(() => {
+          toast.error(`标熟「${word.word}」同步失败，请稍后重试`);
+        });
+    },
+    [currentItem, queryClient]
   );
 
   const handleRate = useCallback(
@@ -270,8 +363,22 @@ export const StudyPage: React.FC = () => {
           ...next,
           isFavorite: word.progress?.isFavorite ?? false,
           isMastered,
+          note: word.progress?.note ?? '',
         },
       };
+
+      const requeuedKey = rating === 'again' ? `${word.id}-retry-${++queueSeq}` : undefined;
+
+      setActionHistory((prev) => [
+        ...prev.slice(-19),
+        {
+          type: 'review',
+          word,
+          wasRequeued: currentItem.isRequeued,
+          rating,
+          requeuedKey,
+        },
+      ]);
 
       setSessionReviewed((c) => c + 1);
       if (rating === 'good' || rating === 'easy') {
@@ -285,11 +392,10 @@ export const StudyPage: React.FC = () => {
 
       setQueue((prev) => {
         const rest = prev.slice(1);
-        if (rating === 'again') {
-          // Re-insert 2-3 cards later so user truly masters it in this session
+        if (rating === 'again' && requeuedKey) {
           const insertIdx = Math.min(rest.length, rest.length >= 3 ? 3 : rest.length);
           const requeued: SessionQueueItem = {
-            key: `${word.id}-retry-${++queueSeq}`,
+            key: requeuedKey,
             word: updatedWord,
             isRequeued: true,
           };
@@ -306,10 +412,81 @@ export const StudyPage: React.FC = () => {
     [currentItem]
   );
 
+  const handleUndo = useCallback(async () => {
+    if (undoing || actionHistory.length === 0) return;
+    const last = actionHistory[actionHistory.length - 1];
+    setUndoing(true);
+
+    try {
+      if (last.type === 'master') {
+        const res = await api.masterWord(last.word.id, false);
+        const restoredWord: StudyWordItem = {
+          ...last.word,
+          progress: res.progress,
+          intervals: res.intervals,
+        };
+        setActionHistory((prev) => prev.slice(0, -1));
+        setQueue((prev) => [
+          {
+            key: `${restoredWord.id}-undo-${++queueSeq}`,
+            word: restoredWord,
+            isRequeued: last.wasRequeued,
+          },
+          ...prev,
+        ]);
+        setCompletedCount((c) => Math.max(0, c - 1));
+        setRevealed(false);
+        toast.info(`已撤销「${last.word.word}」的标熟状态`);
+      } else {
+        const res = await api.undoLastReview();
+        const restoredWord = res.word ?? last.word;
+
+        setActionHistory((prev) => prev.slice(0, -1));
+        setQueue((prev) => {
+          const cleaned = last.requeuedKey
+            ? prev.filter((item) => item.key !== last.requeuedKey)
+            : prev;
+          return [
+            {
+              key: `${restoredWord.id}-undo-${++queueSeq}`,
+              word: restoredWord,
+              isRequeued: last.wasRequeued,
+            },
+            ...cleaned,
+          ];
+        });
+        setTodayReviewed(res.todayReviewed);
+        setTodayNewLearned(res.todayNewLearned);
+        setStreakDays(res.streakDays);
+        if (last.rating !== 'again') {
+          setCompletedCount((c) => Math.max(0, c - 1));
+        }
+        setSessionReviewed((c) => Math.max(0, c - 1));
+        if (last.rating === 'good' || last.rating === 'easy') {
+          setSessionGoodCount((c) => Math.max(0, c - 1));
+        }
+        setRevealed(false);
+        toast.info('已撤销上一次评价');
+      }
+
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['stats-overview'] }),
+        queryClient.invalidateQueries({ queryKey: ['decks'] }),
+      ]);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '撤销失败，请稍后重试');
+    } finally {
+      setUndoing(false);
+    }
+  }, [undoing, actionHistory, queryClient]);
+
   // Full keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (posterOpen) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -319,6 +496,15 @@ export const StudyPage: React.FC = () => {
       ) {
         return;
       }
+
+      if (e.key === 'z' || e.key === 'Z') {
+        if (actionHistory.length > 0) {
+          e.preventDefault();
+          void handleUndo();
+        }
+        return;
+      }
+
       if (!currentItem) return;
 
       if (e.code === 'Space') {
@@ -353,6 +539,12 @@ export const StudyPage: React.FC = () => {
         return;
       }
 
+      if (e.key === 'k' || e.key === 'K') {
+        e.preventDefault();
+        handleMasterWord(currentItem.word.id);
+        return;
+      }
+
       if (e.key === '?') {
         e.preventDefault();
         setShowShortcuts((v) => !v);
@@ -378,7 +570,17 @@ export const StudyPage: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentItem, revealed, posterOpen, settings.accent, handleRate, handleToggleFavorite]);
+  }, [
+    currentItem,
+    revealed,
+    posterOpen,
+    settings.accent,
+    actionHistory.length,
+    handleRate,
+    handleToggleFavorite,
+    handleMasterWord,
+    handleUndo,
+  ]);
 
   const handleLoadExtraWords = async () => {
     setLoadingExtra(true);
@@ -397,6 +599,7 @@ export const StudyPage: React.FC = () => {
         word: w,
       }));
       setQueue(mapped);
+      setActionHistory([]);
       setInitialTotal(mapped.length);
       setCompletedCount(0);
       setTodayReviewed(extra.todayReviewed);
@@ -470,7 +673,7 @@ export const StudyPage: React.FC = () => {
     <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6">
       {/* Quiet Top Progress Strip */}
       <header className="mb-4 sm:mb-5">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center justify-between gap-2.5 flex-wrap">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -482,15 +685,36 @@ export const StudyPage: React.FC = () => {
               <span className="truncate">{deckTitle || '今日词书'}</span>
             </button>
             <span className="text-[var(--ink-muted)] text-xs">·</span>
-            <span className="font-mono-num text-xs text-[var(--ink-secondary)]">
+            <span className="font-mono-num text-xs text-[var(--ink-secondary)] whitespace-nowrap">
               本轮 {completedCount}/{initialTotal}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs">
+            <AnimatePresence>
+              {actionHistory.length > 0 && (
+                <motion.button
+                  initial={{ opacity: 0, scale: 0.94 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.94 }}
+                  type="button"
+                  disabled={undoing}
+                  onClick={() => void handleUndo()}
+                  title="撤销上一词 (Z)"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors disabled:opacity-50"
+                >
+                  <Undo2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>{undoing ? '撤销中…' : '撤销上一词'}</span>
+                  <kbd className="hidden sm:inline font-mono-num text-[10px] text-[var(--ink-muted)] ml-0.5">
+                    Z
+                  </kbd>
+                </motion.button>
+              )}
+            </AnimatePresence>
+
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-sidebar)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] font-mono-num">
               今日 {todayReviewed} 词
-              <span className="text-[var(--ink-muted)]">· 新 {todayNewLearned}</span>
+              <span className="text-[var(--ink-muted)] hidden sm:inline">· 新 {todayNewLearned}</span>
             </span>
 
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-mono-num font-medium">
@@ -530,7 +754,7 @@ export const StudyPage: React.FC = () => {
               className="overflow-hidden"
             >
               <div className="mt-3 px-4 py-2.5 rounded-xl bg-[var(--bg-sidebar)] border border-[var(--border-hairline)] flex items-center justify-between gap-4 flex-wrap text-xs text-[var(--ink-secondary)]">
-                <div className="flex items-center gap-4 flex-wrap">
+                <div className="flex items-center gap-x-4 gap-y-1.5 flex-wrap">
                   <span>
                     <kbd className="font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] mr-1">
                       Space
@@ -547,13 +771,31 @@ export const StudyPage: React.FC = () => {
                     <kbd className="font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] mr-1">
                       R
                     </kbd>
-                    朗读单词
+                    朗读
                   </span>
                   <span>
                     <kbd className="font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] mr-1">
                       S
                     </kbd>
-                    收藏生词
+                    收藏
+                  </span>
+                  <span>
+                    <kbd className="font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] mr-1">
+                      K
+                    </kbd>
+                    一键标熟
+                  </span>
+                  <span>
+                    <kbd className="font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] mr-1">
+                      Z
+                    </kbd>
+                    撤销上一词
+                  </span>
+                  <span>
+                    <kbd className="font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-hairline)] mr-1">
+                      ⌘K
+                    </kbd>
+                    快速查词
                   </span>
                 </div>
                 <button
@@ -591,6 +833,8 @@ export const StudyPage: React.FC = () => {
                 onReveal={() => setRevealed(true)}
                 onToggleFavorite={handleToggleFavorite}
                 onToggleAccent={handleToggleAccent}
+                onMasterWord={handleMasterWord}
+                onSaveNote={handleSaveNote}
               />
             </motion.div>
           </AnimatePresence>

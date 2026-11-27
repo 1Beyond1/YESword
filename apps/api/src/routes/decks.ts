@@ -1,16 +1,27 @@
 import { Hono } from 'hono';
-import type { DeckWordsResponse } from '@yesword/shared';
+import {
+  masterWordSchema,
+  previewFsrsIntervals,
+  progressToFsrsState,
+  wordNoteSchema,
+  type DeckWordsResponse,
+  type GlobalWordSearchResponse,
+  type StudyWordItem,
+  type UserWordProgressDTO,
+} from '@yesword/shared';
 import {
   getAllDeckSummaries,
   getDeckSummaryById,
   getUserProfileById,
   joinedRowToStudyWordItem,
+  rowToProgressDTO,
   toPlainRow,
   toPlainRows,
   WORD_PROGRESS_SELECT,
 } from '../db/queries.js';
 import { createRequireAuth } from '../middleware/auth.js';
 import type { AppBindings, AppDeps } from '../types.js';
+import { addDays } from '../utils/date.js';
 
 export function createDeckRoutes({ db, config }: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
@@ -61,7 +72,9 @@ export function createDeckRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     const filter = (c.req.query('filter') ?? 'all').trim();
     const rawLimit = Number(c.req.query('limit') ?? 100);
     const rawOffset = Number(c.req.query('offset') ?? 0);
-    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.floor(rawLimit))) : 100;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(200, Math.max(1, Math.floor(rawLimit)))
+      : 100;
     const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
 
     const whereClauses: string[] = ['w.deck_id = ?'];
@@ -140,6 +153,78 @@ export function createWordRoutes({ db, config }: AppDeps): Hono<AppBindings> {
 
   app.use('*', requireAuth);
 
+  // Global cross-deck quick dictionary search
+  app.get('/search', (c) => {
+    const userId = c.get('userId');
+    const q = (c.req.query('q') ?? '').trim();
+    if (!q) {
+      const empty: GlobalWordSearchResponse = { query: '', words: [] };
+      return c.json(empty);
+    }
+
+    const user = getUserProfileById(db, userId);
+    const activeDeckId = user?.activeDeckId ?? 'deck-ielts';
+
+    const rawLimit = Number(c.req.query('limit') ?? 20);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(40, Math.max(1, Math.floor(rawLimit)))
+      : 20;
+
+    const containsPattern = `%${q}%`;
+    const prefixPattern = `${q}%`;
+    const fetchLimit = limit * 5;
+    const now = new Date();
+
+    const rows = toPlainRows(
+      db
+        .prepare(
+          `
+          SELECT ${WORD_PROGRESS_SELECT}
+          FROM words w
+          LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
+          WHERE LOWER(w.word) LIKE LOWER(?)
+             OR w.meaning_zh LIKE ?
+             OR LOWER(w.meaning_en) LIKE LOWER(?)
+          ORDER BY
+            CASE
+              WHEN LOWER(w.word) = LOWER(?) THEN 0
+              WHEN LOWER(w.word) LIKE LOWER(?) THEN 1
+              ELSE 2
+            END ASC,
+            CASE WHEN w.deck_id = ? THEN 0 ELSE 1 END ASC,
+            w.frequency_rank ASC
+          LIMIT ?
+        `
+        )
+        .all(
+          userId,
+          containsPattern,
+          containsPattern,
+          containsPattern,
+          q,
+          prefixPattern,
+          activeDeckId,
+          fetchLimit
+        )
+    );
+
+    const deduped: StudyWordItem[] = [];
+    const seenWords = new Set<string>();
+    for (const row of rows) {
+      if (deduped.length >= limit) break;
+      const key = String(row.word ?? '').toLowerCase();
+      if (!key || seenWords.has(key)) continue;
+      seenWords.add(key);
+      deduped.push(joinedRowToStudyWordItem(row, now));
+    }
+
+    const response: GlobalWordSearchResponse = {
+      query: q,
+      words: deduped,
+    };
+    return c.json(response);
+  });
+
   app.get('/favorites', (c) => {
     const userId = c.get('userId');
     const now = new Date();
@@ -182,9 +267,9 @@ export function createWordRoutes({ db, config }: AppDeps): Hono<AppBindings> {
       db.prepare(`
         INSERT INTO user_word_progress (
           user_id, word_id, state, stability, difficulty, elapsed_days,
-          scheduled_days, reps, lapses, due_at, last_review_at, is_favorite, is_mastered
+          scheduled_days, reps, lapses, due_at, last_review_at, is_favorite, is_mastered, note
         )
-        VALUES (?, ?, 'new', 0, 0, 0, 0, 0, 0, ?, NULL, 1, 0)
+        VALUES (?, ?, 'new', 0, 0, 0, 0, 0, 0, ?, NULL, 1, 0, '')
       `).run(userId, wordId, new Date().toISOString());
     } else {
       nextFavorite = Number(existing.is_favorite ?? 0) !== 1;
@@ -194,6 +279,171 @@ export function createWordRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     }
 
     return c.json({ wordId, isFavorite: nextFavorite });
+  });
+
+  // One-click master ("斩词") & unmaster
+  app.post('/:wordId/master', async (c) => {
+    const userId = c.get('userId');
+    const wordId = c.req.param('wordId');
+
+    const wordExists = db.prepare('SELECT id FROM words WHERE id = ?').get(wordId);
+    if (!wordExists) {
+      return c.json({ error: '单词不存在' }, 404);
+    }
+
+    let body: unknown = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text);
+      }
+    } catch {
+      return c.json({ error: '请求体 JSON 格式无效' }, 400);
+    }
+
+    const parsed = masterWordSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message ?? '参数无效' },
+        400
+      );
+    }
+
+    const existingRow = toPlainRow(
+      db
+        .prepare('SELECT * FROM user_word_progress WHERE user_id = ? AND word_id = ?')
+        .get(userId, wordId)
+    );
+    const existing = existingRow ? rowToProgressDTO(existingRow) : null;
+    const isFavorite = existing?.isFavorite ?? false;
+    const note = existing?.note ?? '';
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    let progress: UserWordProgressDTO;
+    if (parsed.data.mastered) {
+      const dueAt = addDays(now, 90).toISOString();
+      progress = {
+        wordId,
+        state: 'review',
+        stability: 90,
+        difficulty: 2,
+        elapsedDays: 0,
+        scheduledDays: 90,
+        reps: Math.max(existing?.reps ?? 0, 3),
+        lapses: existing?.lapses ?? 0,
+        dueAt,
+        lastReviewAt: nowIso,
+        isFavorite,
+        isMastered: true,
+        note,
+      };
+    } else {
+      progress = {
+        wordId,
+        state: 'learning',
+        stability: 1,
+        difficulty: existing && existing.difficulty > 0 ? existing.difficulty : 5,
+        elapsedDays: 0,
+        scheduledDays: 0,
+        reps: existing?.reps ?? 0,
+        lapses: existing?.lapses ?? 0,
+        dueAt: nowIso,
+        lastReviewAt: existing?.lastReviewAt ?? nowIso,
+        isFavorite,
+        isMastered: false,
+        note,
+      };
+    }
+
+    db.prepare(`
+      INSERT INTO user_word_progress (
+        user_id, word_id, state, stability, difficulty, elapsed_days,
+        scheduled_days, reps, lapses, due_at, last_review_at, is_favorite, is_mastered, note
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, word_id) DO UPDATE SET
+        state = excluded.state,
+        stability = excluded.stability,
+        difficulty = excluded.difficulty,
+        elapsed_days = excluded.elapsed_days,
+        scheduled_days = excluded.scheduled_days,
+        reps = excluded.reps,
+        lapses = excluded.lapses,
+        due_at = excluded.due_at,
+        last_review_at = excluded.last_review_at,
+        is_favorite = excluded.is_favorite,
+        is_mastered = excluded.is_mastered,
+        note = excluded.note
+    `).run(
+      userId,
+      wordId,
+      progress.state,
+      progress.stability,
+      progress.difficulty,
+      progress.elapsedDays,
+      progress.scheduledDays,
+      progress.reps,
+      progress.lapses,
+      progress.dueAt,
+      progress.lastReviewAt,
+      progress.isFavorite ? 1 : 0,
+      progress.isMastered ? 1 : 0,
+      progress.note
+    );
+
+    const intervals = previewFsrsIntervals(progressToFsrsState(progress), now);
+    return c.json({ wordId, progress, intervals });
+  });
+
+  // Personal word memory note
+  app.put('/:wordId/note', async (c) => {
+    const userId = c.get('userId');
+    const wordId = c.req.param('wordId');
+
+    const wordExists = db.prepare('SELECT id FROM words WHERE id = ?').get(wordId);
+    if (!wordExists) {
+      return c.json({ error: '单词不存在' }, 404);
+    }
+
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: '请求体 JSON 格式无效' }, 400);
+    }
+
+    const parsed = wordNoteSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json(
+        { error: parsed.error.issues[0]?.message ?? '笔记格式无效' },
+        400
+      );
+    }
+
+    const note = parsed.data.note;
+    const existing = db
+      .prepare('SELECT word_id FROM user_word_progress WHERE user_id = ? AND word_id = ?')
+      .get(userId, wordId);
+
+    if (!existing) {
+      if (note.length > 0) {
+        db.prepare(`
+          INSERT INTO user_word_progress (
+            user_id, word_id, state, stability, difficulty, elapsed_days,
+            scheduled_days, reps, lapses, due_at, last_review_at, is_favorite, is_mastered, note
+          )
+          VALUES (?, ?, 'new', 0, 0, 0, 0, 0, 0, ?, NULL, 0, 0, ?)
+        `).run(userId, wordId, new Date().toISOString(), note);
+      }
+    } else {
+      db.prepare(
+        'UPDATE user_word_progress SET note = ? WHERE user_id = ? AND word_id = ?'
+      ).run(note, userId, wordId);
+    }
+
+    return c.json({ wordId, note });
   });
 
   return app;

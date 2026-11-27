@@ -9,20 +9,24 @@ import {
   type PracticeDistractor,
   type PracticeItem,
   type PracticeSessionResponse,
+  type PracticeSource,
   type ReviewResultResponse,
   type ReviewSubmission,
   type StudySessionResponse,
   type StudyWordItem,
+  type UndoReviewResponse,
   type UserWordProgressDTO,
 } from '@yesword/shared';
 import { runInTransaction } from '../db/index.js';
 import {
   computeStreakInfo,
   getDeckSummaryById,
+  getStudyWordItemById,
   getTodayCheckIn,
   getUserProfileById,
   joinedRowToStudyWordItem,
   rowToProgressDTO,
+  safeParseJson,
   toPlainRow,
   toPlainRows,
   WORD_PROGRESS_SELECT,
@@ -31,12 +35,29 @@ import { createRequireAuth } from '../middleware/auth.js';
 import type { AppBindings, AppDeps } from '../types.js';
 import { toDateKey } from '../utils/date.js';
 
+const MAX_CLIENT_REVIEW_SKEW_MS = 24 * 60 * 60 * 1000;
+const UNDO_WINDOW_MS = 24 * 60 * 60 * 1000;
+const VALID_PRACTICE_SOURCES = new Set<PracticeSource>(['deck', 'favorites', 'mistakes']);
+
 function shuffleInPlace<T>(arr: T[]): T[] {
   for (let i = arr.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
+}
+
+function resolveEffectiveReviewTime(
+  clientReviewedAt: string | undefined,
+  fallbackNow: Date
+): Date {
+  if (!clientReviewedAt) return fallbackNow;
+  const parsed = new Date(clientReviewedAt);
+  if (Number.isNaN(parsed.getTime())) return fallbackNow;
+  if (Math.abs(parsed.getTime() - fallbackNow.getTime()) > MAX_CLIENT_REVIEW_SKEW_MS) {
+    return fallbackNow;
+  }
+  return parsed;
 }
 
 function processSingleReview(
@@ -50,10 +71,7 @@ function processSingleReview(
     return { error: `单词 ${submission.wordId} 不存在`, status: 404 };
   }
 
-  const reviewTime = submission.clientReviewedAt
-    ? new Date(submission.clientReviewedAt)
-    : fallbackNow;
-  const effectiveNow = Number.isNaN(reviewTime.getTime()) ? fallbackNow : reviewTime;
+  const effectiveNow = resolveEffectiveReviewTime(submission.clientReviewedAt, fallbackNow);
   const reviewDate = toDateKey(effectiveNow);
   const durationMs = Math.max(0, Math.floor(submission.durationMs ?? 0));
 
@@ -64,7 +82,10 @@ function processSingleReview(
   );
   const existingProgress = existingRow ? rowToProgressDTO(existingRow) : null;
   const isFavorite = existingProgress ? existingProgress.isFavorite : false;
+  const note = existingProgress ? existingProgress.note : '';
   const wasNew = !existingProgress || existingProgress.state === 'new';
+
+  const prevProgressJson = existingProgress ? JSON.stringify(existingProgress) : 'null';
 
   const fsrsInput =
     existingProgress && existingProgress.state !== 'new'
@@ -80,9 +101,9 @@ function processSingleReview(
   db.prepare(`
     INSERT INTO user_word_progress (
       user_id, word_id, state, stability, difficulty, elapsed_days,
-      scheduled_days, reps, lapses, due_at, last_review_at, is_favorite, is_mastered
+      scheduled_days, reps, lapses, due_at, last_review_at, is_favorite, is_mastered, note
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, word_id) DO UPDATE SET
       state = excluded.state,
       stability = excluded.stability,
@@ -94,7 +115,8 @@ function processSingleReview(
       due_at = excluded.due_at,
       last_review_at = excluded.last_review_at,
       is_favorite = excluded.is_favorite,
-      is_mastered = excluded.is_mastered
+      is_mastered = excluded.is_mastered,
+      note = excluded.note
   `).run(
     userId,
     submission.wordId,
@@ -108,14 +130,15 @@ function processSingleReview(
     next.dueAt,
     next.lastReviewAt,
     isFavorite ? 1 : 0,
-    isMastered ? 1 : 0
+    isMastered ? 1 : 0,
+    note
   );
 
   db.prepare(`
     INSERT INTO review_logs (
-      id, user_id, word_id, rating, mode, is_new, duration_ms, reviewed_at, review_date
+      id, user_id, word_id, rating, mode, is_new, duration_ms, reviewed_at, review_date, prev_progress_json
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     randomUUID(),
     userId,
@@ -125,7 +148,8 @@ function processSingleReview(
     wasNew ? 1 : 0,
     durationMs,
     effectiveNow.toISOString(),
-    reviewDate
+    reviewDate,
+    prevProgressJson
   );
 
   db.prepare(`
@@ -153,6 +177,7 @@ function processSingleReview(
     lastReviewAt: next.lastReviewAt,
     isFavorite,
     isMastered,
+    note,
   };
 
   return {
@@ -336,6 +361,155 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     return c.json({ results: outcome });
   });
 
+  // True server-side undo of the most recent review within 24 hours
+  app.post('/undo', (c) => {
+    const userId = c.get('userId');
+    const now = new Date();
+    const cutoffIso = new Date(now.getTime() - UNDO_WINDOW_MS).toISOString();
+
+    const lastLog = toPlainRow(
+      db
+        .prepare(
+          `
+          SELECT id, word_id, is_new, duration_ms, review_date, prev_progress_json
+          FROM review_logs
+          WHERE user_id = ? AND prev_progress_json IS NOT NULL AND reviewed_at >= ?
+          ORDER BY reviewed_at DESC, rowid DESC
+          LIMIT 1
+        `
+        )
+        .get(userId, cutoffIso)
+    );
+
+    if (!lastLog) {
+      return c.json({ error: '暂无可撤销的复习记录' }, 404);
+    }
+
+    const logId = String(lastLog.id);
+    const wordId = String(lastLog.word_id);
+    const isNew = Number(lastLog.is_new ?? 0);
+    const durationMs = Number(lastLog.duration_ms ?? 0);
+    const reviewDate = String(lastLog.review_date);
+    const prevRaw = String(lastLog.prev_progress_json);
+
+    runInTransaction(db, () => {
+      const currentMeta = toPlainRow(
+        db
+          .prepare('SELECT is_favorite, note FROM user_word_progress WHERE user_id = ? AND word_id = ?')
+          .get(userId, wordId)
+      );
+      const currentFav = Number(currentMeta?.is_favorite ?? 0) === 1;
+      const currentNote = String(currentMeta?.note ?? '');
+
+      if (prevRaw === 'null') {
+        if (!currentFav && !currentNote) {
+          db.prepare('DELETE FROM user_word_progress WHERE user_id = ? AND word_id = ?').run(
+            userId,
+            wordId
+          );
+        } else {
+          db.prepare(`
+            UPDATE user_word_progress
+            SET state = 'new',
+                stability = 0,
+                difficulty = 0,
+                elapsed_days = 0,
+                scheduled_days = 0,
+                reps = 0,
+                lapses = 0,
+                due_at = ?,
+                last_review_at = NULL,
+                is_mastered = 0,
+                is_favorite = ?,
+                note = ?
+            WHERE user_id = ? AND word_id = ?
+          `).run(now.toISOString(), currentFav ? 1 : 0, currentNote, userId, wordId);
+        }
+      } else {
+        const snapshot = safeParseJson<UserWordProgressDTO | null>(prevRaw, null);
+        if (snapshot) {
+          db.prepare(`
+            INSERT INTO user_word_progress (
+              user_id, word_id, state, stability, difficulty, elapsed_days,
+              scheduled_days, reps, lapses, due_at, last_review_at, is_favorite, is_mastered, note
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, word_id) DO UPDATE SET
+              state = excluded.state,
+              stability = excluded.stability,
+              difficulty = excluded.difficulty,
+              elapsed_days = excluded.elapsed_days,
+              scheduled_days = excluded.scheduled_days,
+              reps = excluded.reps,
+              lapses = excluded.lapses,
+              due_at = excluded.due_at,
+              last_review_at = excluded.last_review_at,
+              is_favorite = excluded.is_favorite,
+              is_mastered = excluded.is_mastered,
+              note = excluded.note
+          `).run(
+            userId,
+            wordId,
+            snapshot.state,
+            snapshot.stability,
+            snapshot.difficulty,
+            snapshot.elapsedDays,
+            snapshot.scheduledDays,
+            snapshot.reps,
+            snapshot.lapses,
+            snapshot.dueAt,
+            snapshot.lastReviewAt,
+            currentFav ? 1 : 0,
+            snapshot.isMastered ? 1 : 0,
+            currentNote
+          );
+        }
+      }
+
+      db.prepare('DELETE FROM review_logs WHERE id = ?').run(logId);
+
+      const checkin = toPlainRow(
+        db
+          .prepare(
+            'SELECT reviewed_count, new_count, duration_ms FROM daily_checkins WHERE user_id = ? AND date = ?'
+          )
+          .get(userId, reviewDate)
+      );
+      if (checkin) {
+        const nextReviewed = Math.max(0, Number(checkin.reviewed_count ?? 0) - 1);
+        const nextNew = Math.max(0, Number(checkin.new_count ?? 0) - isNew);
+        const nextDuration = Math.max(0, Number(checkin.duration_ms ?? 0) - durationMs);
+        if (nextReviewed === 0) {
+          db.prepare('DELETE FROM daily_checkins WHERE user_id = ? AND date = ?').run(
+            userId,
+            reviewDate
+          );
+        } else {
+          db.prepare(
+            'UPDATE daily_checkins SET reviewed_count = ?, new_count = ?, duration_ms = ? WHERE user_id = ? AND date = ?'
+          ).run(nextReviewed, nextNew, nextDuration, userId, reviewDate);
+        }
+      }
+    });
+
+    const restoredWord = getStudyWordItemById(db, userId, wordId, now);
+    if (!restoredWord) {
+      return c.json({ error: '单词不存在' }, 404);
+    }
+
+    const today = getTodayCheckIn(db, userId, now);
+    const { streakDays } = computeStreakInfo(db, userId, now);
+
+    const response: UndoReviewResponse = {
+      undoneWordId: wordId,
+      word: restoredWord,
+      todayReviewed: today.reviewedCount,
+      todayNewLearned: today.newCount,
+      streakDays,
+    };
+    return c.json(response);
+  });
+
   app.get('/practice', (c) => {
     const userId = c.get('userId');
     const user = getUserProfileById(db, userId);
@@ -348,90 +522,153 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
       return c.json({ error: '练习模式仅支持 spelling 或 listening' }, 400);
     }
 
-    const deckId = (c.req.query('deckId') ?? '').trim() || user.activeDeckId;
+    const sourceParam = (c.req.query('source') ?? 'deck').trim();
+    if (!VALID_PRACTICE_SOURCES.has(sourceParam as PracticeSource)) {
+      return c.json({ error: '练习词源仅支持 deck / favorites / mistakes' }, 400);
+    }
+    const source = sourceParam as PracticeSource;
+
     const rawCount = Number(c.req.query('count') ?? 12);
     const count = Number.isFinite(rawCount)
       ? Math.min(30, Math.max(1, Math.floor(rawCount)))
       : 12;
 
-    const deckRow = toPlainRow(db.prepare('SELECT id, title FROM decks WHERE id = ?').get(deckId));
-    if (!deckRow) {
-      return c.json({ error: '词书不存在' }, 404);
+    const now = new Date();
+    let deckTitle = '';
+    let selectedRows: ReturnType<typeof toPlainRows> = [];
+    let distractorDeckIds: string[] = [];
+
+    if (source === 'deck') {
+      const deckId = (c.req.query('deckId') ?? '').trim() || user.activeDeckId;
+      const deckRow = toPlainRow(db.prepare('SELECT id, title FROM decks WHERE id = ?').get(deckId));
+      if (!deckRow) {
+        return c.json({ error: '词书不存在' }, 404);
+      }
+      deckTitle = String(deckRow.title);
+      distractorDeckIds = [deckId];
+
+      const learnedRows = toPlainRows(
+        db
+          .prepare(
+            `
+            SELECT ${WORD_PROGRESS_SELECT}
+            FROM words w
+            INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
+            WHERE w.deck_id = ? AND p.state != 'new'
+            ORDER BY RANDOM()
+            LIMIT ?
+          `
+          )
+          .all(userId, deckId, count)
+      );
+
+      const remaining = Math.max(0, count - learnedRows.length);
+      const unseenRows =
+        remaining > 0
+          ? toPlainRows(
+              db
+                .prepare(
+                  `
+                  SELECT ${WORD_PROGRESS_SELECT}
+                  FROM words w
+                  LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
+                  WHERE w.deck_id = ? AND (p.word_id IS NULL OR p.state = 'new')
+                  ORDER BY w.frequency_rank ASC
+                  LIMIT ?
+                `
+                )
+                .all(userId, deckId, remaining * 3)
+            )
+          : [];
+
+      shuffleInPlace(unseenRows);
+      selectedRows = [...learnedRows, ...unseenRows.slice(0, remaining)];
+    } else if (source === 'favorites') {
+      deckTitle = '收藏生词本';
+      selectedRows = toPlainRows(
+        db
+          .prepare(
+            `
+            SELECT ${WORD_PROGRESS_SELECT}
+            FROM words w
+            INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
+            WHERE p.is_favorite = 1
+            ORDER BY RANDOM()
+            LIMIT ?
+          `
+          )
+          .all(userId, count)
+      );
+      distractorDeckIds = Array.from(new Set(selectedRows.map((r) => String(r.deck_id))));
+    } else {
+      deckTitle = '易错强化本';
+      selectedRows = toPlainRows(
+        db
+          .prepare(
+            `
+            SELECT ${WORD_PROGRESS_SELECT}
+            FROM words w
+            INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
+            WHERE p.lapses > 0
+               OR p.state = 'relearning'
+               OR EXISTS (
+                 SELECT 1 FROM review_logs rl
+                 WHERE rl.user_id = ? AND rl.word_id = w.id AND rl.rating IN ('again', 'hard')
+               )
+            ORDER BY p.lapses DESC, p.difficulty DESC, RANDOM()
+            LIMIT ?
+          `
+          )
+          .all(userId, userId, count)
+      );
+      distractorDeckIds = Array.from(new Set(selectedRows.map((r) => String(r.deck_id))));
     }
 
-    const now = new Date();
-    const learnedRows = toPlainRows(
-      db
-        .prepare(
-          `
-          SELECT ${WORD_PROGRESS_SELECT}
-          FROM words w
-          INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-          WHERE w.deck_id = ? AND p.state != 'new'
-          ORDER BY RANDOM()
-          LIMIT ?
-        `
-        )
-        .all(userId, deckId, count)
-    );
-
-    const remaining = Math.max(0, count - learnedRows.length);
-    const unseenRows =
-      remaining > 0
-        ? toPlainRows(
-            db
-              .prepare(
-                `
-                SELECT ${WORD_PROGRESS_SELECT}
-                FROM words w
-                LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-                WHERE w.deck_id = ? AND (p.word_id IS NULL OR p.state = 'new')
-                ORDER BY w.frequency_rank ASC
-                LIMIT ?
-              `
-              )
-              .all(userId, deckId, remaining * 3)
-          )
-        : [];
-
-    shuffleInPlace(unseenRows);
-    const selectedRows = [...learnedRows, ...unseenRows.slice(0, remaining)];
     const selected = selectedRows.map((row) => joinedRowToStudyWordItem(row, now));
 
-    // Fetch a compact distractor candidate pool directly via SQL (scales cleanly to 5,000+ word decks)
-    const poolSize = Math.max(40, selected.length * 6);
-    const distractorPool = toPlainRows(
-      db
-        .prepare(
+    let distractorPool: PracticeDistractor[] = [];
+    if (selected.length > 0) {
+      const targetDecks = distractorDeckIds.length > 0 ? distractorDeckIds : [user.activeDeckId];
+      const placeholders = targetDecks.map(() => '?').join(', ');
+      const poolSize = Math.max(48, selected.length * 6);
+      distractorPool = toPlainRows(
+        db
+          .prepare(
+            `
+            SELECT id, word, meaning_zh, pos
+            FROM words
+            WHERE deck_id IN (${placeholders})
+            ORDER BY RANDOM()
+            LIMIT ?
           `
-          SELECT id, word, meaning_zh, pos
-          FROM words
-          WHERE deck_id = ?
-          ORDER BY RANDOM()
-          LIMIT ?
-        `
-        )
-        .all(deckId, poolSize)
-    ).map((r) => ({
-      wordId: String(r.id),
-      word: String(r.word),
-      meaningZh: String(r.meaning_zh),
-      pos: String(r.pos),
-    }));
+          )
+          .all(...targetDecks, poolSize)
+      ).map((r) => ({
+        wordId: String(r.id),
+        word: String(r.word),
+        meaningZh: String(r.meaning_zh),
+        pos: String(r.pos),
+      }));
+    }
 
     const items: PracticeItem[] = selected.map((target) => {
       const candidates = distractorPool.filter(
         (candidate) =>
-          candidate.wordId !== target.id && candidate.meaningZh !== target.meaningZh
+          candidate.wordId !== target.id &&
+          candidate.word.toLowerCase() !== target.word.toLowerCase() &&
+          candidate.meaningZh !== target.meaningZh
       );
       shuffleInPlace(candidates);
 
       const distractors: PracticeDistractor[] = [];
       const seenMeanings = new Set<string>([target.meaningZh]);
+      const seenWords = new Set<string>([target.word.toLowerCase()]);
       for (const candidate of candidates) {
         if (distractors.length >= 3) break;
-        if (seenMeanings.has(candidate.meaningZh)) continue;
+        const wordKey = candidate.word.toLowerCase();
+        if (seenMeanings.has(candidate.meaningZh) || seenWords.has(wordKey)) continue;
         seenMeanings.add(candidate.meaningZh);
+        seenWords.add(wordKey);
         distractors.push(candidate);
       }
 
@@ -443,7 +680,8 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
 
     const response: PracticeSessionResponse = {
       mode: modeParam,
-      deckTitle: String(deckRow.title),
+      source,
+      deckTitle,
       items,
     };
     return c.json(response);

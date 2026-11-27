@@ -10,6 +10,7 @@ import {
   ArrowRight,
   ChevronRight,
   Sparkles,
+  Headphones,
 } from 'lucide-react';
 import type { DeckSummary, StudyWordItem } from '@yesword/shared';
 import { api, type DeckWordFilter } from '../lib/api';
@@ -155,6 +156,7 @@ export const DecksPage: React.FC = () => {
                 lastReviewAt: null,
                 isFavorite: res.isFavorite,
                 isMastered: false,
+                note: '',
               },
         };
       });
@@ -362,7 +364,19 @@ export const DecksPage: React.FC = () => {
             />
           </div>
 
-          {browsingScope !== 'favorites' && (
+          {browsingScope === 'favorites' ? (
+            (favoritesData?.words.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate('/practice?source=favorites&mode=spelling')}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--accent-soft)] hover:bg-[var(--accent)] text-[var(--accent)] hover:text-white border border-[var(--accent)]/30 text-xs font-medium transition-colors shrink-0"
+              >
+                <Headphones className="w-3.5 h-3.5" />
+                <span>去生词本听音 / 拼写专练</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )
+          ) : (
             <div className="flex items-center gap-1.5 flex-wrap">
               {FILTER_OPTIONS.map((opt) => (
                 <button
@@ -499,6 +513,7 @@ export const DecksPage: React.FC = () => {
         accent={accent}
         onClose={() => setSelectedWord(null)}
         onToggleFavorite={(id) => void handleToggleFavorite(id)}
+        onWordUpdated={(updated) => setSelectedWord(updated)}
       />
     </div>
   );

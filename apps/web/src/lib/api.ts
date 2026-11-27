@@ -3,16 +3,21 @@ import type {
   AuthResponse,
   DeckSummary,
   DeckWordsResponse,
+  GlobalWordSearchResponse,
+  IntervalPreview,
   LeaderboardPeriod,
   LeaderboardResponse,
   PracticeSessionResponse,
+  PracticeSource,
   ReviewResultResponse,
   ReviewSubmission,
   StatsOverviewResponse,
   StudySessionResponse,
   StudyWordItem,
+  UndoReviewResponse,
   UserProfile,
   UserSettings,
+  UserWordProgressDTO,
 } from '@yesword/shared';
 import { useAuthStore } from '../store/useAuthStore';
 
@@ -80,6 +85,23 @@ async function apiFetch<T>(
   return payload as T;
 }
 
+function parseDownloadFilename(headerValue: string | null, fallback: string): string {
+  if (!headerValue) return fallback;
+  const utf8Match = headerValue.match(/filename\*=UTF-8''([^;\n]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].replace(/["']/g, ''));
+    } catch {
+      // fall through
+    }
+  }
+  const plainMatch = headerValue.match(/filename="?([^";\n]+)"?/i);
+  if (plainMatch?.[1]) {
+    return plainMatch[1].trim();
+  }
+  return fallback;
+}
+
 export interface HealthResponse {
   ok: boolean;
   version: string;
@@ -133,6 +155,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiFetch<{ ok: boolean }>('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+
   getDecks: () => apiFetch<{ decks: DeckSummary[] }>('/api/decks'),
 
   selectDeck: (deckId: string) =>
@@ -161,12 +189,37 @@ export const api = {
     );
   },
 
+  searchWords: (q: string, limit = 20) => {
+    const sp = new URLSearchParams();
+    sp.set('q', q.trim());
+    sp.set('limit', String(limit));
+    return apiFetch<GlobalWordSearchResponse>(`/api/words/search?${sp.toString()}`);
+  },
+
   getFavorites: () => apiFetch<{ words: StudyWordItem[] }>('/api/words/favorites'),
 
   toggleFavorite: (wordId: string) =>
     apiFetch<{ wordId: string; isFavorite: boolean }>(
       `/api/words/${encodeURIComponent(wordId)}/favorite`,
       { method: 'POST' }
+    ),
+
+  masterWord: (wordId: string, mastered: boolean) =>
+    apiFetch<{ wordId: string; progress: UserWordProgressDTO; intervals: IntervalPreview }>(
+      `/api/words/${encodeURIComponent(wordId)}/master`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ mastered }),
+      }
+    ),
+
+  saveWordNote: (wordId: string, note: string) =>
+    apiFetch<{ wordId: string; note: string }>(
+      `/api/words/${encodeURIComponent(wordId)}/note`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ note }),
+      }
     ),
 
   getStudySession: (params: { deckId?: string; extraNew?: number } = {}) => {
@@ -191,19 +244,74 @@ export const api = {
       body: JSON.stringify({ reviews }),
     }),
 
+  undoLastReview: async () => {
+    await reviewQueue.flush();
+    return apiFetch<UndoReviewResponse>('/api/study/undo', {
+      method: 'POST',
+    });
+  },
+
   getPracticeSession: (params: {
     mode: 'spelling' | 'listening';
+    source?: PracticeSource;
     deckId?: string;
     count?: number;
   }) => {
     const sp = new URLSearchParams();
     sp.set('mode', params.mode);
+    if (params.source) sp.set('source', params.source);
     if (params.deckId) sp.set('deckId', params.deckId);
     if (params.count !== undefined) sp.set('count', String(params.count));
     return apiFetch<PracticeSessionResponse>(`/api/study/practice?${sp.toString()}`);
   },
 
   getStatsOverview: () => apiFetch<StatsOverviewResponse>('/api/stats/overview'),
+
+  exportUserData: async (format: 'json' | 'csv'): Promise<{ blob: Blob; filename: string }> => {
+    await reviewQueue.flush();
+    const token = useAuthStore.getState().token;
+    const headers = new Headers();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`/api/stats/export?format=${encodeURIComponent(format)}`, {
+        method: 'GET',
+        headers,
+      });
+    } catch {
+      throw new ApiError(0, '网络连接异常，导出失败');
+    }
+
+    if (response.status === 401) {
+      useAuthStore.getState().logout();
+      unauthorizedHandler?.();
+      throw new ApiError(401, '登录状态已过期，请重新登录');
+    }
+
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      const message =
+        (payload && typeof payload.error === 'string' && payload.error) ||
+        `导出失败 (${response.status})`;
+      throw new ApiError(response.status, message, payload);
+    }
+
+    const blob = await response.blob();
+    const today = new Date().toISOString().slice(0, 10);
+    const fallback =
+      format === 'csv'
+        ? `yesword-vocabulary-${today}.csv`
+        : `yesword-backup-${today}.json`;
+    const filename = parseDownloadFilename(
+      response.headers.get('content-disposition'),
+      fallback
+    );
+
+    return { blob, filename };
+  },
 
   getLeaderboard: (period: LeaderboardPeriod) =>
     apiFetch<LeaderboardResponse>(`/api/leaderboard?period=${encodeURIComponent(period)}`),
@@ -225,6 +333,7 @@ type SyncCallback = (results: ReviewResultResponse[]) => void;
 class ReviewSyncQueue {
   private queue: QueuedReview[] = [];
   private syncing = false;
+  private activeFlush: Promise<boolean> | null = null;
   private retryTimer: number | null = null;
   private retryAttempt = 0;
   private listeners = new Set<QueueListener>();
@@ -315,7 +424,10 @@ class ReviewSyncQueue {
   }
 
   async flush(): Promise<boolean> {
-    if (this.syncing) return false;
+    if (this.activeFlush) {
+      await this.activeFlush;
+      if (this.queue.length === 0) return true;
+    }
     if (this.queue.length === 0) return true;
     if (!useAuthStore.getState().token) return false;
 
@@ -324,54 +436,64 @@ class ReviewSyncQueue {
       this.retryTimer = null;
     }
 
-    this.syncing = true;
-    this.notify();
-
-    try {
-      while (this.queue.length > 0 && useAuthStore.getState().token) {
-        const batch = this.queue.slice(0, 40);
-        const batchIds = new Set(batch.map((b) => b._qid));
-        const cleanPayload: ReviewSubmission[] = batch.map(({ _qid: _, ...rest }) => rest);
-
-        let results: ReviewResultResponse[] = [];
-        if (cleanPayload.length === 1) {
-          const single = await api.submitReview(cleanPayload[0]);
-          results = [single];
-        } else {
-          const res = await api.submitReviewBatch(cleanPayload);
-          results = res.results;
-        }
-
-        this.queue = this.queue.filter((item) => !batchIds.has(item._qid));
-        this.retryAttempt = 0;
-        this.persist();
-
-        this.syncCallbacks.forEach((cb) => cb(results));
-      }
-      return true;
-    } catch (err) {
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
-        // Invalid/rejected payload or auth error: drop or stop retrying endlessly
-        if (err.status === 401) {
-          this.clear();
-        } else {
-          this.queue = this.queue.slice(1);
-          this.persist();
-        }
-      } else {
-        // Transient network / 5xx error — schedule retry with capped backoff
-        const delays = [3000, 8000, 16000, 30000];
-        const delay = delays[Math.min(this.retryAttempt, delays.length - 1)];
-        this.retryAttempt += 1;
-        this.retryTimer = window.setTimeout(() => {
-          void this.flush();
-        }, delay);
-      }
-      return false;
-    } finally {
-      this.syncing = false;
+    const runner = (async (): Promise<boolean> => {
+      this.syncing = true;
       this.notify();
-    }
+
+      try {
+        while (this.queue.length > 0 && useAuthStore.getState().token) {
+          const batch = this.queue.slice(0, 40);
+          const batchIds = new Set(batch.map((b) => b._qid));
+          const cleanPayload: ReviewSubmission[] = batch.map(({ _qid: _, ...rest }) => rest);
+
+          let results: ReviewResultResponse[] = [];
+          if (cleanPayload.length === 1) {
+            const single = await api.submitReview(cleanPayload[0]);
+            results = [single];
+          } else {
+            const res = await api.submitReviewBatch(cleanPayload);
+            results = res.results;
+          }
+
+          this.queue = this.queue.filter((item) => !batchIds.has(item._qid));
+          this.retryAttempt = 0;
+          this.persist();
+
+          this.syncCallbacks.forEach((cb) => cb(results));
+        }
+        return true;
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.status >= 400 &&
+          err.status < 500 &&
+          err.status !== 408 &&
+          err.status !== 429
+        ) {
+          if (err.status === 401) {
+            this.clear();
+          } else {
+            this.queue = this.queue.slice(1);
+            this.persist();
+          }
+        } else {
+          const delays = [3000, 8000, 16000, 30000];
+          const delay = delays[Math.min(this.retryAttempt, delays.length - 1)];
+          this.retryAttempt += 1;
+          this.retryTimer = window.setTimeout(() => {
+            void this.flush();
+          }, delay);
+        }
+        return false;
+      } finally {
+        this.syncing = false;
+        this.activeFlush = null;
+        this.notify();
+      }
+    })();
+
+    this.activeFlush = runner;
+    return runner;
   }
 }
 

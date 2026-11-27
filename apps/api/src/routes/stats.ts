@@ -27,6 +27,14 @@ function countToHeatmapLevel(count: number): 0 | 1 | 2 | 3 | 4 {
   return 4;
 }
 
+function escapeCsvCell(value: unknown): string {
+  const str = String(value ?? '');
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
   const requireAuth = createRequireAuth(db, config.jwtSecret);
@@ -220,6 +228,158 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     };
 
     return c.json(response);
+  });
+
+  // Vocabulary & learning backup export (CSV with UTF-8 BOM or JSON)
+  app.get('/export', (c) => {
+    const userId = c.get('userId');
+    const user = getUserProfileById(db, userId);
+    if (!user) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+
+    const format = (c.req.query('format') ?? 'json').trim().toLowerCase();
+    if (format !== 'json' && format !== 'csv') {
+      return c.json({ error: '导出格式仅支持 json 或 csv' }, 400);
+    }
+
+    const now = new Date();
+    const dateKey = toDateKey(now);
+
+    const wordRows = toPlainRows(
+      db
+        .prepare(
+          `
+          SELECT
+            w.id AS word_id,
+            w.deck_id,
+            d.title AS deck_title,
+            w.word,
+            w.phonetic_us,
+            w.phonetic_uk,
+            w.pos,
+            w.meaning_zh,
+            p.state,
+            p.stability,
+            p.difficulty,
+            p.reps,
+            p.lapses,
+            p.due_at,
+            p.last_review_at,
+            p.is_favorite,
+            p.is_mastered,
+            p.note
+          FROM user_word_progress p
+          INNER JOIN words w ON w.id = p.word_id
+          LEFT JOIN decks d ON d.id = w.deck_id
+          WHERE p.user_id = ?
+          ORDER BY COALESCE(p.last_review_at, p.due_at) DESC, w.frequency_rank ASC
+        `
+        )
+        .all(userId)
+    );
+
+    if (format === 'csv') {
+      const headers = [
+        'word',
+        'phonetic_us',
+        'pos',
+        'meaning_zh',
+        'state',
+        'is_favorite',
+        'is_mastered',
+        'reps',
+        'lapses',
+        'stability_days',
+        'due_at',
+        'note',
+      ];
+      const lines = [headers.join(',')];
+      for (const row of wordRows) {
+        lines.push(
+          [
+            row.word,
+            row.phonetic_us,
+            row.pos,
+            row.meaning_zh,
+            row.state,
+            Number(row.is_favorite ?? 0) === 1 ? 'true' : 'false',
+            Number(row.is_mastered ?? 0) === 1 ? 'true' : 'false',
+            Number(row.reps ?? 0),
+            Number(row.lapses ?? 0),
+            Number(row.stability ?? 0).toFixed(2),
+            row.due_at,
+            row.note ?? '',
+          ]
+            .map(escapeCsvCell)
+            .join(',')
+        );
+      }
+
+      const csvContent = `\uFEFF${lines.join('\r\n')}\r\n`;
+      return new Response(csvContent, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="yesword-vocabulary-${dateKey}.csv"`,
+        },
+      });
+    }
+
+    const dailyCheckins = toPlainRows(
+      db
+        .prepare(
+          `
+          SELECT date, reviewed_count, new_count, duration_ms
+          FROM daily_checkins
+          WHERE user_id = ?
+          ORDER BY date DESC
+        `
+        )
+        .all(userId)
+    ).map((r) => ({
+      date: String(r.date),
+      reviewedCount: Number(r.reviewed_count ?? 0),
+      newCount: Number(r.new_count ?? 0),
+      durationMs: Number(r.duration_ms ?? 0),
+    }));
+
+    const words = wordRows.map((row) => ({
+      wordId: String(row.word_id),
+      deckId: String(row.deck_id),
+      deckTitle: String(row.deck_title ?? ''),
+      word: String(row.word),
+      phoneticUs: String(row.phonetic_us),
+      phoneticUk: String(row.phonetic_uk),
+      pos: String(row.pos),
+      meaningZh: String(row.meaning_zh),
+      state: String(row.state),
+      stabilityDays: Number(row.stability ?? 0),
+      difficulty: Number(row.difficulty ?? 0),
+      reps: Number(row.reps ?? 0),
+      lapses: Number(row.lapses ?? 0),
+      dueAt: String(row.due_at),
+      lastReviewAt: row.last_review_at ? String(row.last_review_at) : null,
+      isFavorite: Number(row.is_favorite ?? 0) === 1,
+      isMastered: Number(row.is_mastered ?? 0) === 1,
+      note: String(row.note ?? ''),
+    }));
+
+    const payload = {
+      exportedAt: now.toISOString(),
+      version: '0.2.0',
+      user,
+      words,
+      dailyCheckins,
+    };
+
+    return new Response(JSON.stringify(payload, null, 2), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="yesword-backup-${dateKey}.json"`,
+      },
+    });
   });
 
   return app;

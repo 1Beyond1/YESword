@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -13,8 +14,10 @@ import {
   Eye,
   Star,
   CheckCircle2,
+  BookOpen,
+  Flame,
 } from 'lucide-react';
-import type { PracticeItem, RatingKey, StudyWordItem } from '@yesword/shared';
+import type { PracticeItem, PracticeSource, RatingKey, StudyWordItem } from '@yesword/shared';
 import { api, reviewQueue } from '../lib/api';
 import { playWordAudio, preloadWordAudio } from '../lib/audio';
 import { renderHighlightedSentence, renderMaskedSentence, stripLeadingPos } from '../lib/wordMatch';
@@ -49,15 +52,68 @@ function deterministicShuffle<T>(arr: T[], seedStr: string): T[] {
   return copy;
 }
 
+const SOURCE_OPTIONS: {
+  key: PracticeSource;
+  label: string;
+  desc: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { key: 'deck', label: '当前词书', desc: '从在学词书抽取', icon: BookOpen },
+  { key: 'favorites', label: '收藏生词本', desc: '专攻手动收藏词汇', icon: Star },
+  { key: 'mistakes', label: '易错强化', desc: '专攻近期遗忘与模糊词', icon: Flame },
+];
+
+function parseModeParam(raw: string | null): PracticeMode {
+  return raw === 'listening' ? 'listening' : 'spelling';
+}
+
+function parseSourceParam(raw: string | null): PracticeSource {
+  if (raw === 'favorites' || raw === 'mistakes') return raw;
+  return 'deck';
+}
+
 export const PracticePage: React.FC = () => {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
   const accent = user?.settings?.accent ?? 'us';
   const autoPlayAudio = user?.settings?.autoPlayAudio ?? true;
 
-  const [mode, setMode] = useState<PracticeMode>('spelling');
+  const [mode, setMode] = useState<PracticeMode>(() => parseModeParam(searchParams.get('mode')));
+  const [source, setSource] = useState<PracticeSource>(() => parseSourceParam(searchParams.get('source')));
   const [count, setCount] = useState<number>(12);
   const [sessionSeed, setSessionSeed] = useState<number>(1);
+
+  // Sync from URL query params when navigated from DecksPage or external links
+  useEffect(() => {
+    const paramMode = searchParams.get('mode');
+    const paramSource = searchParams.get('source');
+    if (paramMode === 'spelling' || paramMode === 'listening') {
+      setMode(paramMode);
+    }
+    if (paramSource === 'deck' || paramSource === 'favorites' || paramSource === 'mistakes') {
+      setSource(paramSource);
+    }
+  }, [searchParams]);
+
+  const handleChangeMode = (nextMode: PracticeMode) => {
+    setMode(nextMode);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('mode', nextMode);
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  const handleChangeSource = (nextSource: PracticeSource) => {
+    setSource(nextSource);
+    const nextParams = new URLSearchParams(searchParams);
+    if (nextSource === 'deck') {
+      nextParams.delete('source');
+    } else {
+      nextParams.set('source', nextSource);
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
 
   const [index, setIndex] = useState(0);
   const [outcomes, setOutcomes] = useState<PracticeOutcome[]>([]);
@@ -77,10 +133,11 @@ export const PracticePage: React.FC = () => {
   const itemShownAtRef = useRef<number>(Date.now());
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['practice-session', mode, user?.activeDeckId, count, sessionSeed],
+    queryKey: ['practice-session', mode, source, user?.activeDeckId, count, sessionSeed],
     queryFn: () =>
       api.getPracticeSession({
         mode,
+        source,
         deckId: user?.activeDeckId,
         count,
       }),
@@ -93,7 +150,7 @@ export const PracticePage: React.FC = () => {
   const nextItem = items[index + 1] ?? null;
   const isFinished = !isLoading && items.length > 0 && index >= items.length;
 
-  // Reset per-session state when mode/count/seed changes
+  // Reset per-session state when mode/source/count/seed changes
   useEffect(() => {
     setIndex(0);
     setOutcomes([]);
@@ -103,7 +160,7 @@ export const PracticePage: React.FC = () => {
     setSpellingState('typing');
     setShowHintZh(false);
     setSelectedChoiceId(null);
-  }, [mode, count, sessionSeed, user?.activeDeckId]);
+  }, [mode, source, count, sessionSeed, user?.activeDeckId]);
 
   // Reset per-question state and auto-play audio
   useEffect(() => {
@@ -252,6 +309,8 @@ export const PracticePage: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!currentItem) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (mode === 'listening') {
         if (e.key === 'r' || e.key === 'R') {
@@ -314,7 +373,7 @@ export const PracticePage: React.FC = () => {
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 pt-5 sm:pt-8">
       {/* Editorial Mode Switcher & Header */}
-      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
         <div>
           <h1 className="font-serif-editorial text-2xl sm:text-3xl font-medium tracking-[-0.02em]">
             拼写与听音巩固
@@ -328,7 +387,7 @@ export const PracticePage: React.FC = () => {
           <div className="inline-flex p-1 rounded-xl bg-[var(--bg-sidebar)] border border-[var(--border-hairline)]">
             <button
               type="button"
-              onClick={() => setMode('spelling')}
+              onClick={() => handleChangeMode('spelling')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                 mode === 'spelling'
                   ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
@@ -340,7 +399,7 @@ export const PracticePage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setMode('listening')}
+              onClick={() => handleChangeMode('listening')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                 mode === 'listening'
                   ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
@@ -364,6 +423,31 @@ export const PracticePage: React.FC = () => {
           </select>
         </div>
       </header>
+
+      {/* Focused Practice Source Pill Bar */}
+      <div className="flex items-center gap-2 flex-wrap mb-5">
+        <span className="text-[11px] text-[var(--ink-muted)] mr-0.5">出题来源</span>
+        {SOURCE_OPTIONS.map((opt) => {
+          const Icon = opt.icon;
+          const active = source === opt.key;
+          return (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => handleChangeSource(opt.key)}
+              title={opt.desc}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs transition-all border ${
+                active
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)] font-medium'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
 
       {/* Hairline Progress */}
       {items.length > 0 && !isFinished && (
@@ -407,11 +491,52 @@ export const PracticePage: React.FC = () => {
         </div>
       )}
 
-      {/* Empty */}
+      {/* Tailored Warm Empty States */}
       {!isLoading && !isError && items.length === 0 && (
-        <div className="paper-card rounded-2xl p-10 text-center space-y-3">
-          <p className="font-serif-editorial text-xl">当前词书暂无可练习词条</p>
-          <p className="text-sm text-[var(--ink-secondary)]">请先到今日学习中学习几个新词，或切换其他词书</p>
+        <div className="paper-card rounded-2xl p-8 sm:p-10 text-center space-y-4">
+          <div className="w-11 h-11 mx-auto rounded-2xl bg-[var(--bg-subtle)] text-[var(--accent)] flex items-center justify-center">
+            {source === 'favorites' ? (
+              <Star className="w-5 h-5" />
+            ) : source === 'mistakes' ? (
+              <Flame className="w-5 h-5" />
+            ) : (
+              <BookOpen className="w-5 h-5" />
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <p className="font-serif-editorial text-xl text-[var(--ink-primary)]">
+              {source === 'favorites'
+                ? '生词收藏本暂时还是空的'
+                : source === 'mistakes'
+                  ? '目前没有需要强化的易错词'
+                  : '当前词书暂无可练习词条'}
+            </p>
+            <p className="text-sm text-[var(--ink-secondary)] max-w-md mx-auto leading-relaxed">
+              {source === 'favorites'
+                ? '在今日学习、词库浏览或 ⌘K 快速查词中点亮星标，即可随时来这里进行生词专练。'
+                : source === 'mistakes'
+                  ? '你在学习中标记为「重来」或遗忘次数较多的词会自动归集到此，记忆状态很稳健！'
+                  : '请先到今日学习中学习几个新词，或切换其他词书。'}
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2.5 flex-wrap pt-1">
+            {source !== 'deck' && (
+              <button
+                type="button"
+                onClick={() => handleChangeSource('deck')}
+                className="px-4 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium transition-colors"
+              >
+                切回当前词书练习
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="px-4 py-2 rounded-xl bg-[var(--bg-subtle)] hover:bg-[var(--bg-surface-hover)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--ink-primary)] transition-colors"
+            >
+              前往今日学习
+            </button>
+          </div>
         </div>
       )}
 
@@ -896,7 +1021,7 @@ export const PracticePage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setMode(mode === 'spelling' ? 'listening' : 'spelling')}
+              onClick={() => handleChangeMode(mode === 'spelling' ? 'listening' : 'spelling')}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-sm text-[var(--ink-primary)] transition-colors"
             >
               切换到{mode === 'spelling' ? '听音辨义' : '拼写模式'}

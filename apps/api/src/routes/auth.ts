@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import {
+  changePasswordSchema,
   DEFAULT_USER_SETTINGS,
   loginSchema,
   registerSchema,
@@ -15,6 +16,7 @@ import {
   signToken,
   verifyPassword,
 } from '../middleware/auth.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 import type { AppBindings, AppDeps } from '../types.js';
 
 const AVATAR_PALETTE = [
@@ -36,7 +38,9 @@ function pickAvatarColor(seed: string): string {
   return AVATAR_PALETTE[hash % AVATAR_PALETTE.length];
 }
 
-async function readJsonBody(c: { req: { json: () => Promise<unknown> } }): Promise<{ ok: true; data: unknown } | { ok: false }> {
+async function readJsonBody(c: {
+  req: { json: () => Promise<unknown> };
+}): Promise<{ ok: true; data: unknown } | { ok: false }> {
   try {
     const data = await c.req.json();
     return { ok: true, data };
@@ -49,7 +53,21 @@ export function createAuthRoutes({ db, config }: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
   const requireAuth = createRequireAuth(db, config.jwtSecret);
 
-  app.post('/register', async (c) => {
+  const registerLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 25,
+    keyPrefix: 'auth-register',
+    disabled: !config.enableRateLimit,
+  });
+
+  const loginLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 25,
+    keyPrefix: 'auth-login',
+    disabled: !config.enableRateLimit,
+  });
+
+  app.post('/register', registerLimiter, async (c) => {
     const raw = await readJsonBody(c);
     if (!raw.ok) {
       return c.json({ error: '请求体 JSON 格式无效' }, 400);
@@ -121,7 +139,7 @@ export function createAuthRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     return c.json(payload, 201);
   });
 
-  app.post('/login', async (c) => {
+  app.post('/login', loginLimiter, async (c) => {
     const raw = await readJsonBody(c);
     if (!raw.ok) {
       return c.json({ error: '请求体 JSON 格式无效' }, 400);
@@ -221,6 +239,45 @@ export function createAuthRoutes({ db, config }: AppDeps): Hono<AppBindings> {
 
     const updated = getUserProfileById(db, userId);
     return c.json({ user: updated });
+  });
+
+  app.post('/password', requireAuth, async (c) => {
+    const userId = c.get('userId');
+    const raw = await readJsonBody(c);
+    if (!raw.ok) {
+      return c.json({ error: '请求体 JSON 格式无效' }, 400);
+    }
+
+    const parsed = changePasswordSchema.safeParse(raw.data);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: parsed.error.issues[0]?.message ?? '密码参数无效',
+          details: parsed.error.flatten(),
+        },
+        400
+      );
+    }
+
+    const row = toPlainRow(
+      db.prepare('SELECT username, password_hash FROM users WHERE id = ?').get(userId)
+    );
+    if (!row) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+
+    if (String(row.username).toLowerCase() === 'demo') {
+      return c.json({ error: '内置演示账号不支持修改密码，请注册个人账号使用' }, 403);
+    }
+
+    if (!verifyPassword(parsed.data.currentPassword, String(row.password_hash))) {
+      return c.json({ error: '当前密码不正确' }, 401);
+    }
+
+    const nextHash = hashPassword(parsed.data.newPassword);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(nextHash, userId);
+
+    return c.json({ ok: true });
   });
 
   return app;

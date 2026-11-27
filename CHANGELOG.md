@@ -1,5 +1,21 @@
 # 更新记录
 
+## v0.2.0 — 2026-11-27
+
+### 新特性与交互升级
+
+- **全局快捷查词（`Cmd/Ctrl + K`）**：新增跨 5 本词书 18,308 词全局速查接口 `GET /api/words/search`（按精确匹配 → 前缀匹配 → 释义匹配排序并按词形去重）与 Claude 风格悬浮查词面板，支持键盘上下选择、即时发音、一键收藏与直达详情。
+- **一键标熟 / 斩词（`K`）与真服务端撤销（`Z`）**：新增 `POST /api/words/:wordId/master`（一键标熟 90 天或重新加入学习）与 `POST /api/study/undo`（基于 `review_logs.prev_progress_json` 快照在 SQLite 事务内完整回滚 FSRS 状态、日志与当日打卡计数）。
+- **个人词条助记笔记**：新增 `PUT /api/words/:wordId/note` 与 SQLite 幂等迁移列 `user_word_progress.note`，支持在词卡与词条详情弹窗中随时记录并云端同步个人助记。
+- **多词源专项巩固**：`GET /api/study/practice` 新增 `source=deck|favorites|mistakes` 参数，支持从「当前词书」「收藏生词本」「易错强化本」一键发起拼写与听音专项训练。
+- **账号安全与数据导出**：新增 `POST /api/auth/password`（修改密码，内置 `demo` 账号受保护）及 `GET /api/stats/export?format=csv|json`（导出带 UTF-8 BOM 的 Anki/Excel 兼容 CSV 词表与完整 JSON 备份）。
+
+### 安全加固与底层优化
+
+- **认证接口防爆破限流**：为登录与注册接口新增零依赖滑动窗口 IP 限流中间件（返回 `429` 与 `Retry-After`），并在生产环境沿用默认 `JWT_SECRET` 时输出安全告警。
+- **复习时间戳防伪与音频并发落盘**：`POST /api/study/review` 对 `clientReviewedAt` 施加 ±24 小时合理窗口限制；`GET /api/audio/:word` 新增同词并发抓取去重与临时文件原子重命名，杜绝并发损坏 MP3 缓存。
+- **自动化测试扩充**：后端测试扩充至 **16 项全通**，新增旧库无缝迁移、限流、密码修改、全局查词、笔记、斩词、撤销回滚、多词源练习与 CSV/JSON 导出覆盖。
+
 ## v0.1.0 — 2026-11-27
 
 ### 新特性与核心架构

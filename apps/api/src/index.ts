@@ -42,6 +42,12 @@ function buildCorsOriginResolver(corsOrigin: string) {
 
 export function createApp(options: CreateAppOptions = {}): CreatedApp {
   const cfg = loadConfig(options);
+  if (cfg.nodeEnv === 'production' && cfg.jwtSecret === 'yesword-dev-secret-change-me') {
+    console.warn(
+      '[YESword Security Warning] Running in production with the default development JWT_SECRET. Please configure a strong JWT_SECRET environment variable!'
+    );
+  }
+
   const db = initDatabase(cfg.dbPath);
   seedDatabase(db, cfg.dictsDir, { maxWordsPerDeck: cfg.maxWordsPerDeck });
 
@@ -77,7 +83,7 @@ export function createApp(options: CreateAppOptions = {}): CreatedApp {
   app.get('/api/health', (c) => {
     return c.json({
       ok: true,
-      version: '0.1.0',
+      version: '0.2.0',
       inviteRequired: Boolean(cfg.inviteCode),
     });
   });

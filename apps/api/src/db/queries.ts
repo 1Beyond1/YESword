@@ -131,6 +131,7 @@ export function rowToProgressDTO(row: PlainRow, prefix = ''): UserWordProgressDT
     lastReviewAt: typeof lastReview === 'string' && lastReview ? lastReview : null,
     isFavorite: Number(row[`${prefix}is_favorite`] ?? 0) === 1,
     isMastered: Number(row[`${prefix}is_mastered`] ?? 0) === 1,
+    note: String(row[`${prefix}note`] ?? ''),
   };
 }
 
@@ -176,8 +177,30 @@ export const WORD_PROGRESS_SELECT = `
   p.due_at AS p_due_at,
   p.last_review_at AS p_last_review_at,
   p.is_favorite AS p_is_favorite,
-  p.is_mastered AS p_is_mastered
+  p.is_mastered AS p_is_mastered,
+  p.note AS p_note
 `;
+
+export function getStudyWordItemById(
+  db: DatabaseSync,
+  userId: string,
+  wordId: string,
+  now: Date = new Date()
+): StudyWordItem | null {
+  const row = toPlainRow(
+    db
+      .prepare(
+        `
+        SELECT ${WORD_PROGRESS_SELECT}
+        FROM words w
+        LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
+        WHERE w.id = ?
+      `
+      )
+      .get(userId, wordId)
+  );
+  return row ? joinedRowToStudyWordItem(row, now) : null;
+}
 
 export function getAllDeckSummaries(
   db: DatabaseSync,

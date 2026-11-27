@@ -2,6 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+function ensureColumn(
+  db: DatabaseSync,
+  tableName: 'user_word_progress' | 'review_logs',
+  columnName: string,
+  alterSql: string
+): void {
+  const columns = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name?: unknown }>;
+  const hasColumn = columns.some((col) => String(col.name ?? '') === columnName);
+  if (!hasColumn) {
+    db.exec(alterSql);
+  }
+}
+
 export function initDatabase(dbPath: string): DatabaseSync {
   if (dbPath !== ':memory:') {
     const resolved = path.resolve(dbPath);
@@ -70,6 +83,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       last_review_at TEXT,
       is_favorite INTEGER NOT NULL DEFAULT 0,
       is_mastered INTEGER NOT NULL DEFAULT 0,
+      note TEXT NOT NULL DEFAULT '',
       PRIMARY KEY(user_id, word_id),
       FOREIGN KEY(user_id) REFERENCES users(id),
       FOREIGN KEY(word_id) REFERENCES words(id)
@@ -85,6 +99,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       duration_ms INTEGER NOT NULL DEFAULT 0,
       reviewed_at TEXT NOT NULL,
       review_date TEXT NOT NULL,
+      prev_progress_json TEXT,
       FOREIGN KEY(user_id) REFERENCES users(id),
       FOREIGN KEY(word_id) REFERENCES words(id)
     );
@@ -98,12 +113,30 @@ export function initDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY(user_id, date),
       FOREIGN KEY(user_id) REFERENCES users(id)
     );
+  `);
 
+  // Backward-compatible idempotent schema migrations for existing SQLite files
+  ensureColumn(
+    db,
+    'user_word_progress',
+    'note',
+    "ALTER TABLE user_word_progress ADD COLUMN note TEXT NOT NULL DEFAULT ''"
+  );
+  ensureColumn(
+    db,
+    'review_logs',
+    'prev_progress_json',
+    'ALTER TABLE review_logs ADD COLUMN prev_progress_json TEXT'
+  );
+
+  db.exec(`
     CREATE INDEX IF NOT EXISTS idx_words_deck_id ON words(deck_id);
     CREATE INDEX IF NOT EXISTS idx_words_deck_freq ON words(deck_id, frequency_rank);
     CREATE INDEX IF NOT EXISTS idx_words_word ON words(word);
+    CREATE INDEX IF NOT EXISTS idx_words_lower_word ON words(LOWER(word));
     CREATE INDEX IF NOT EXISTS idx_uwp_user_due ON user_word_progress(user_id, due_at);
     CREATE INDEX IF NOT EXISTS idx_review_logs_user_date ON review_logs(user_id, review_date);
+    CREATE INDEX IF NOT EXISTS idx_review_logs_user_time ON review_logs(user_id, reviewed_at);
     CREATE INDEX IF NOT EXISTS idx_daily_checkins_date ON daily_checkins(date);
   `);
 

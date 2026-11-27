@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
@@ -7,8 +8,26 @@ const WORD_PARAM_REGEX = /^[a-zA-Z][a-zA-Z\s'-]{0,48}$/;
 const MIN_AUDIO_BYTES = 500;
 const FETCH_TIMEOUT_MS = 4000;
 
+function writeAudioAtomically(baseDir: string, targetPath: string, buffer: Buffer): void {
+  fs.mkdirSync(baseDir, { recursive: true });
+  const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, buffer);
+    fs.renameSync(tmpPath, targetPath);
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
 export function createAudioRoutes({ config }: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
+  const inFlight = new Map<string, Promise<Buffer | null>>();
 
   app.get('/:word', async (c) => {
     const rawWord = c.req.param('word') ?? '';
@@ -39,7 +58,7 @@ export function createAudioRoutes({ config }: AppDeps): Hono<AppBindings> {
         const stat = fs.statSync(targetPath);
         if (stat.size > MIN_AUDIO_BYTES) {
           const cached = fs.readFileSync(targetPath);
-          return new Response(cached, {
+          return new Response(new Uint8Array(cached), {
             status: 200,
             headers: {
               'Content-Type': 'audio/mpeg',
@@ -49,47 +68,58 @@ export function createAudioRoutes({ config }: AppDeps): Hono<AppBindings> {
         }
       }
     } catch {
-      // Cache read failed; fall through to upstream fetch
+      // Cache read failed; fall through to deduplicated upstream fetch
     }
 
-    const typeParam = accent === 'uk' ? 1 : 2;
-    const upstreamUrl = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(word)}&type=${typeParam}`;
+    const flightKey = `${accent}:${safeFile}`;
+    let pending = inFlight.get(flightKey);
+    if (!pending) {
+      const typeParam = accent === 'uk' ? 1 : 2;
+      const upstreamUrl = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(word)}&type=${typeParam}`;
 
-    try {
-      const response = await fetch(upstreamUrl, {
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        headers: {
-          'User-Agent': 'YESword/0.1',
-        },
+      pending = (async (): Promise<Buffer | null> => {
+        try {
+          const response = await fetch(upstreamUrl, {
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+            headers: {
+              'User-Agent': 'YESword/0.2',
+            },
+          });
+
+          if (!response.ok) {
+            return null;
+          }
+
+          const arrayBuffer = await response.arrayBuffer();
+          const buffer = Buffer.from(arrayBuffer);
+          if (buffer.byteLength <= MIN_AUDIO_BYTES) {
+            return null;
+          }
+
+          writeAudioAtomically(baseDir, targetPath, buffer);
+          return buffer;
+        } catch {
+          return null;
+        }
+      })().finally(() => {
+        inFlight.delete(flightKey);
       });
 
-      if (!response.ok) {
-        return c.json({ error: 'Audio unavailable' }, 404);
-      }
+      inFlight.set(flightKey, pending);
+    }
 
-      const arrayBuffer = await response.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
-      if (buffer.byteLength <= MIN_AUDIO_BYTES) {
-        return c.json({ error: 'Audio unavailable' }, 404);
-      }
-
-      try {
-        fs.mkdirSync(baseDir, { recursive: true });
-        fs.writeFileSync(targetPath, buffer);
-      } catch {
-        // Disk cache write error shouldn't break audio playback
-      }
-
-      return new Response(buffer, {
-        status: 200,
-        headers: {
-          'Content-Type': 'audio/mpeg',
-          'Cache-Control': 'public, max-age=2592000, immutable',
-        },
-      });
-    } catch {
+    const buffer = await pending;
+    if (!buffer) {
       return c.json({ error: 'Audio unavailable' }, 404);
     }
+
+    return new Response(new Uint8Array(buffer), {
+      status: 200,
+      headers: {
+        'Content-Type': 'audio/mpeg',
+        'Cache-Control': 'public, max-age=2592000, immutable',
+      },
+    });
   });
 
   return app;

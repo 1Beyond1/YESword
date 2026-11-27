@@ -46,3 +46,16 @@ export const reviewSubmissionSchema = z.object({
 export const reviewBatchSchema = z.object({
   reviews: z.array(reviewSubmissionSchema).min(1).max(50),
 });
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, '请输入当前密码'),
+  newPassword: z.string().min(6, '新密码至少 6 位').max(72, '新密码过长'),
+});
+
+export const wordNoteSchema = z.object({
+  note: z.string().trim().max(300, '笔记最多 300 字'),
+});
+
+export const masterWordSchema = z.object({
+  mastered: z.boolean().default(true),
+});

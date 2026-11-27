@@ -13,7 +13,7 @@ Calm contextual vocabulary learning. **YESword** is a self-hosted, minimalist ed
 
 Author & Maintainer: [1Beyond1](https://github.com/1Beyond1) · [Repository](https://github.com/1Beyond1/YESword) · [Changelog](CHANGELOG.md)
 
-**Current Version: v0.1.0** — Crafted for desktop, tablet, and mobile browsers (with PWA home-screen support), bundling **18,308 authentic words** across 5 open-source exam decks (CET-4, CET-6, KaoYan, IELTS, TOEFL) with FSRS-5 scheduling, bilingual context cards, spelling & listening drills, a 16-week contribution heatmap, friend leaderboards, high-DPI check-in poster exports, and single-command Docker Compose + Caddy deployment.
+**Current Version: v0.2.0** — Crafted for desktop, tablet, and mobile browsers (with PWA home-screen support), bundling **18,308 authentic words** across 5 open-source exam decks (CET-4, CET-6, KaoYan, IELTS, TOEFL) with FSRS-5 scheduling, bilingual context cards, global `Cmd/Ctrl + K` quick dictionary lookup, one-click master & true server-side undo, personal cloud-synced word notes, favorites/mistakes focused spelling & listening drills, a 16-week contribution heatmap, friend leaderboards, CSV/JSON data export, high-DPI check-in posters, and single-command Docker Compose + Caddy deployment.
 
 ## Interface Preview
 
@@ -33,20 +33,20 @@ One-click warm dark charcoal theme designed for focused evening reviews with res
 
 ### 1. FSRS-5 Spaced Repetition & Contextual Memory
 
-- **Adaptive Scheduling (`ts-fsrs`)**: Shared FSRS-5 scheduler across frontend and backend dynamically updates Stability and Difficulty from four grades (`Again / Hard / Good / Easy`). Cards marked `Again` are automatically re-queued 2–3 cards later in the same session for immediate reinforcement.
-- **Authentic Contexts & Deep Breakdown**: Every card opens with bilingual example sentences (stem-aware highlighting, subtle blurred translation peek, and sentence read-aloud), expanding into Chinese/English definitions, etymology/mnemonics, word derivatives, and synonym distinctions.
-- **Zero-Latency Cross-Region UX**: Batch session prefetching, instant 0ms optimistic card transitions, and a persistent background review sync queue (with offline retry and batch commits) eliminate round-trip lag even on overseas VPS deployments. Server-side disk audio caching falls back seamlessly to the browser Web Speech API when offline.
+- **Adaptive Scheduling (`ts-fsrs`)**: Shared FSRS-5 scheduler across frontend and backend dynamically updates Stability and Difficulty from four grades (`Again / Hard / Good / Easy`). Cards marked `Again` re-queue 2–3 cards later; supports **One-Click Master (`K`)** and **true transactional server-side Undo (`Z`)**.
+- **Authentic Contexts, Deep Breakdown & Personal Notes**: Every card opens with bilingual example sentences (stem-aware highlighting, subtle blurred translation peek, and sentence read-aloud), expanding into Chinese/English definitions, etymology/mnemonics, word derivatives, synonym distinctions, and cloud-synced **personal word notes**.
+- **Global Quick Lookup (`Cmd/Ctrl + K`) & Zero-Latency Cross-Region UX**: Press `Cmd/Ctrl + K` anywhere to search across all 18,308 words instantaneously; batch session prefetching, 0ms optimistic transitions, background retry sync, and concurrency-safe disk audio caching keep overseas VPS deployments feeling local.
 
 ### 2. Multi-Mode Drills & 18,308 Open-Source Words
 
 - **5 Curated Open-Source Decks**: Bundled via [sync-dicts.mjs](apps/api/scripts/sync-dicts.mjs) from `kajweb/dict` (CET-4: 3,739 · CET-6: 2,345 · KaoYan: 4,533 · IELTS: 3,427 · TOEFL: 4,264 — **18,308 words total**). The importer also supports `KyleBing/english-vocabulary` JSONL and simplified JSON formats for effortless deck expansion.
-- **Spelling & Listening Modes**: Dedicated spelling practice with masked context sentences, letter-by-letter diff slots, and `Tab` letter hints; audio-first listening quiz with smart same-deck distractors. All practice outcomes write back to FSRS.
+- **Multi-Source Spelling & Listening Drills**: Practice from **Active Deck**, **Favorites**, or **Mistakes**; dedicated spelling drills with masked context sentences, letter-by-letter diff slots, and `Tab` hints, plus audio-first listening quizzes with same-deck distractors — all feeding back into FSRS.
 - **Indexed Search & Favorites**: SQL-indexed search, status filters (`New / Learning / Mastered / Favorite`), pagination, and cross-deck favorite wordbook.
 
-### 3. Accounts, Cloud Sync, Analytics & Share Posters
+### 3. Account Security, Analytics, Data Export & Share Posters
 
-- **Account System & Optional Invite Gate**: Username/email registration and login (`JWT` + `scrypt` salted hashes), with optional `INVITE_CODE` protection for private friend betas.
-- **Analytics & Leaderboards**: 16-week terracotta study heatmap, 7-day FSRS due forecast chart, mastery breakdown, and 4-period friend leaderboards (`Today / This Week / Streak / Mastered`).
+- **Account Security & Optional Invite Gate**: Username/email auth (`JWT` + `scrypt` salted hashes), in-app password updates, sliding-window IP rate limiting on auth routes, and optional `INVITE_CODE` protection.
+- **Analytics, Leaderboards & Exports**: 16-week terracotta study heatmap, 7-day FSRS due forecast chart, mastery breakdown, 4-period friend leaderboards, and one-click export to **UTF-8 CSV (Anki/Excel ready)** or full **JSON backups**.
 - **Minimalist Check-In Poster**: Client-side HTML5 Canvas exports `1080×1440` editorial PNG check-in posters in both light parchment and dark charcoal themes.
 
 ### 4. Responsive Across Desktop, Tablet & Mobile (PWA)
