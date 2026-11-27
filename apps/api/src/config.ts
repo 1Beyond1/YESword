@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 export interface AppConfig {
   port: number;
   nodeEnv: string;
@@ -40,6 +43,21 @@ export function resolveTimezone(candidate?: string): string {
   }
 }
 
+function detectDefaultWebDistDir(nodeEnv: string): string {
+  if (nodeEnv === 'test') return '';
+  const candidates = [
+    path.resolve(process.cwd(), 'apps/web/dist'),
+    path.resolve(process.cwd(), '../web/dist'),
+    path.resolve(process.cwd(), 'web-dist'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'index.html'))) {
+      return dir;
+    }
+  }
+  return '';
+}
+
 export function loadConfig(overrides: CreateAppOptions = {}): AppConfig {
   const portEnv = process.env.PORT ? Number(process.env.PORT) : 3001;
   const port = overrides.port ?? (Number.isFinite(portEnv) && portEnv > 0 ? portEnv : 3001);
@@ -58,7 +76,7 @@ export function loadConfig(overrides: CreateAppOptions = {}): AppConfig {
     audioCacheDir: overrides.audioCacheDir ?? process.env.AUDIO_CACHE_DIR ?? './data/audio-cache',
     inviteCode: overrides.inviteCode ?? process.env.INVITE_CODE ?? '',
     corsOrigin: overrides.corsOrigin ?? process.env.CORS_ORIGIN ?? 'http://localhost:5173',
-    webDistDir: overrides.webDistDir ?? process.env.WEB_DIST_DIR ?? '',
+    webDistDir: overrides.webDistDir ?? process.env.WEB_DIST_DIR ?? detectDefaultWebDistDir(nodeEnv),
     enableRateLimit: overrides.enableRateLimit ?? nodeEnv !== 'test',
     timezone,
   };
