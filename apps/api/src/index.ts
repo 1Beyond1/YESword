@@ -49,7 +49,10 @@ export function createApp(options: CreateAppOptions = {}): CreatedApp {
   }
 
   const db = initDatabase(cfg.dbPath);
-  seedDatabase(db, cfg.dictsDir, { maxWordsPerDeck: cfg.maxWordsPerDeck });
+  seedDatabase(db, cfg.dictsDir, {
+    maxWordsPerDeck: cfg.maxWordsPerDeck,
+    timeZone: cfg.timezone,
+  });
 
   const deps = { db, config: cfg };
   const app = new Hono<AppBindings>();
@@ -83,8 +86,9 @@ export function createApp(options: CreateAppOptions = {}): CreatedApp {
   app.get('/api/health', (c) => {
     return c.json({
       ok: true,
-      version: '0.2.0',
+      version: '0.3.0',
       inviteRequired: Boolean(cfg.inviteCode),
+      timezone: cfg.timezone,
     });
   });
 

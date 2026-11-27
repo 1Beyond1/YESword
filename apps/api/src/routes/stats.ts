@@ -1,5 +1,14 @@
 import { Hono } from 'hono';
-import type { ForecastDay, HeatmapDay, StatsOverviewResponse } from '@yesword/shared';
+import type {
+  ForecastDay,
+  HeatmapDay,
+  HourlyBucket,
+  RatingBreakdown,
+  RatingKey,
+  RecentReviewItem,
+  StatsOverviewResponse,
+  StudyMode,
+} from '@yesword/shared';
 import { DAILY_QUOTES } from '../data/quotes.js';
 import {
   computeStreakInfo,
@@ -11,10 +20,11 @@ import {
 import { createRequireAuth } from '../middleware/auth.js';
 import type { AppBindings, AppDeps } from '../types.js';
 import {
-  addDays,
-  endOfDay,
+  addDaysToDateKey,
+  endOfDayKeyInTimezone,
   getDayOfYear,
   getForecastLabel,
+  getHourInTimezone,
   getLastNDaysKeys,
   toDateKey,
 } from '../utils/date.js';
@@ -35,9 +45,23 @@ function escapeCsvCell(value: unknown): string {
   return str;
 }
 
+const VALID_RATINGS = new Set<RatingKey>(['again', 'hard', 'good', 'easy']);
+const VALID_MODES = new Set<StudyMode>(['card', 'spelling', 'listening']);
+
+function toRatingKey(raw: unknown): RatingKey {
+  const str = String(raw ?? '');
+  return VALID_RATINGS.has(str as RatingKey) ? (str as RatingKey) : 'good';
+}
+
+function toStudyMode(raw: unknown): StudyMode {
+  const str = String(raw ?? '');
+  return VALID_MODES.has(str as StudyMode) ? (str as StudyMode) : 'card';
+}
+
 export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
   const requireAuth = createRequireAuth(db, config.jwtSecret);
+  const timeZone = config.timezone;
 
   app.use('*', requireAuth);
 
@@ -49,8 +73,14 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     }
 
     const now = new Date();
-    const { streakDays, longestStreak, totalCheckInDays } = computeStreakInfo(db, userId, now);
-    const today = getTodayCheckIn(db, userId, now);
+    const todayKey = toDateKey(now, timeZone);
+    const { streakDays, longestStreak, totalCheckInDays } = computeStreakInfo(
+      db,
+      userId,
+      now,
+      timeZone
+    );
+    const today = getTodayCheckIn(db, userId, now, timeZone);
 
     const progressTotals = toPlainRow(
       db
@@ -94,8 +124,8 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     const totalReviews = Math.max(Number(checkinTotals?.total_reviews ?? 0), logCount);
     const retentionRate = logCount > 0 ? Math.round((retainedCount / logCount) * 100) : 0;
 
-    // 112-day heatmap ending today
-    const dateKeys = getLastNDaysKeys(112, now);
+    // 112-day heatmap ending today in configured timezone
+    const dateKeys = getLastNDaysKeys(112, now, timeZone);
     const earliestKey = dateKeys[0];
     const checkinRows = toPlainRows(
       db
@@ -131,7 +161,7 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
       };
     });
 
-    // 7-day FSRS due forecast (day 0 = overdue + due today; days 1..6 = scheduled each day)
+    // 7-day FSRS due forecast using timezone-accurate end-of-day boundaries
     const forecast: ForecastDay[] = [];
     const dueUpToStmt = db.prepare(
       `
@@ -150,23 +180,27 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
 
     let prevEndIso = '';
     for (let offset = 0; offset < 7; offset += 1) {
-      const targetDate = addDays(now, offset);
-      const dayEndIso = endOfDay(targetDate).toISOString();
+      const targetKey = addDaysToDateKey(todayKey, offset);
+      const dayEndIso = endOfDayKeyInTimezone(targetKey, timeZone).toISOString();
       const row =
         offset === 0
           ? toPlainRow(dueUpToStmt.get(userId, dayEndIso))
           : toPlainRow(dueWindowStmt.get(userId, prevEndIso, dayEndIso));
       forecast.push({
-        date: toDateKey(targetDate),
-        label: getForecastLabel(offset, targetDate),
+        date: targetKey,
+        label: getForecastLabel(offset, targetKey, timeZone),
         dueCount: Number(row?.cnt ?? 0),
       });
       prevEndIso = dayEndIso;
     }
 
-    // Mastery breakdown for the user's active deck
+    // Mastery breakdown for the user's active deck (respecting private custom words)
     const deckTotalRow = toPlainRow(
-      db.prepare('SELECT COUNT(*) AS cnt FROM words WHERE deck_id = ?').get(user.activeDeckId)
+      db
+        .prepare(
+          'SELECT COUNT(*) AS cnt FROM words WHERE deck_id = ? AND (owner_user_id IS NULL OR owner_user_id = ?)'
+        )
+        .get(user.activeDeckId, userId)
     );
     const deckTotalWords = Number(deckTotalRow?.cnt ?? 0);
 
@@ -178,18 +212,93 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
             SUM(CASE WHEN p.is_mastered = 1 THEN 1 ELSE 0 END) AS mastered_cnt,
             SUM(CASE WHEN p.is_mastered = 0 AND p.state = 'review' THEN 1 ELSE 0 END) AS review_cnt,
             SUM(CASE WHEN p.is_mastered = 0 AND p.state IN ('learning', 'relearning') THEN 1 ELSE 0 END) AS learning_cnt
-          FROM words w
-          INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-          WHERE w.deck_id = ?
+          FROM user_word_progress p
+          INNER JOIN words w ON w.id = p.word_id
+          WHERE p.user_id = ?
+            AND w.deck_id = ?
+            AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
         `
         )
-        .get(userId, user.activeDeckId)
+        .get(userId, user.activeDeckId, userId)
     );
 
     const masteredCount = Number(deckBreakdownRow?.mastered_cnt ?? 0);
     const reviewCount = Number(deckBreakdownRow?.review_cnt ?? 0);
     const learningCount = Number(deckBreakdownRow?.learning_cnt ?? 0);
     const newCount = Math.max(0, deckTotalWords - masteredCount - reviewCount - learningCount);
+
+    // Recent 12 reviews joined with words
+    const recentRows = toPlainRows(
+      db
+        .prepare(
+          `
+          SELECT
+            rl.id,
+            rl.word_id,
+            w.word,
+            w.meaning_zh,
+            w.pos,
+            rl.rating,
+            rl.mode,
+            rl.reviewed_at
+          FROM review_logs rl
+          INNER JOIN words w ON w.id = rl.word_id
+          WHERE rl.user_id = ?
+          ORDER BY rl.reviewed_at DESC, rl.rowid DESC
+          LIMIT 12
+        `
+        )
+        .all(userId)
+    );
+
+    const recentReviews: RecentReviewItem[] = recentRows.map((row) => ({
+      id: String(row.id),
+      wordId: String(row.word_id),
+      word: String(row.word),
+      meaningZh: String(row.meaning_zh),
+      pos: String(row.pos),
+      rating: toRatingKey(row.rating),
+      mode: toStudyMode(row.mode),
+      reviewedAt: String(row.reviewed_at),
+    }));
+
+    // Last 30 days rating breakdown & 24-hour distribution in configured timezone
+    const thirtyDaysAgoKey = addDaysToDateKey(todayKey, -29);
+    const recent30Logs = toPlainRows(
+      db
+        .prepare(
+          `
+          SELECT rating, reviewed_at
+          FROM review_logs
+          WHERE user_id = ? AND review_date >= ?
+        `
+        )
+        .all(userId, thirtyDaysAgoKey)
+    );
+
+    const ratingBreakdown: RatingBreakdown = {
+      again: 0,
+      hard: 0,
+      good: 0,
+      easy: 0,
+    };
+    const hourCounts = new Array<number>(24).fill(0);
+
+    for (const log of recent30Logs) {
+      const rating = toRatingKey(log.rating);
+      ratingBreakdown[rating] += 1;
+
+      const parsedDate = new Date(String(log.reviewed_at));
+      if (!Number.isNaN(parsedDate.getTime())) {
+        const h = getHourInTimezone(parsedDate, timeZone);
+        hourCounts[h] += 1;
+      }
+    }
+
+    const hourlyDistribution: HourlyBucket[] = hourCounts.map((count, hour) => ({
+      hour,
+      count,
+    }));
 
     const todayMinutes =
       today.durationMs > 0
@@ -202,7 +311,7 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     const dailyGoalTarget =
       user.settings.dailyNewLimit + Math.min(dueTodayCount, user.settings.dailyReviewLimit);
 
-    const quote = DAILY_QUOTES[getDayOfYear(now) % DAILY_QUOTES.length];
+    const quote = DAILY_QUOTES[getDayOfYear(now, timeZone) % DAILY_QUOTES.length];
 
     const response: StatsOverviewResponse = {
       streakDays,
@@ -225,6 +334,10 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
         masteredCount,
       },
       recentQuote: quote,
+      recentReviews,
+      ratingBreakdown,
+      hourlyDistribution,
+      timezone: timeZone,
     };
 
     return c.json(response);
@@ -244,7 +357,7 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     }
 
     const now = new Date();
-    const dateKey = toDateKey(now);
+    const dateKey = toDateKey(now, timeZone);
 
     const wordRows = toPlainRows(
       db
@@ -367,7 +480,7 @@ export function createStatsRoutes({ db, config }: AppDeps): Hono<AppBindings> {
 
     const payload = {
       exportedAt: now.toISOString(),
-      version: '0.2.0',
+      version: '0.3.0',
       user,
       words,
       dailyCheckins,

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   AuthResponse,
+  CheerResponse,
   DeckSummary,
   DeckWordsResponse,
   GlobalWordSearchResponse,
@@ -128,6 +129,19 @@ export interface UpdateProfilePayload {
   settings?: Partial<UserSettings>;
 }
 
+export interface CreateCustomWordPayload {
+  word: string;
+  phoneticUs?: string;
+  phoneticUk?: string;
+  pos?: string;
+  meaningZh: string;
+  meaningEn?: string;
+  exampleEn?: string;
+  exampleZh?: string;
+  etymology?: string;
+  note?: string;
+}
+
 export type DeckWordFilter = 'all' | 'new' | 'learning' | 'mastered' | 'favorite';
 
 export const api = {
@@ -195,6 +209,21 @@ export const api = {
     sp.set('limit', String(limit));
     return apiFetch<GlobalWordSearchResponse>(`/api/words/search?${sp.toString()}`);
   },
+
+  getWordById: (wordId: string) =>
+    apiFetch<{ word: StudyWordItem }>(`/api/words/${encodeURIComponent(wordId)}`),
+
+  createCustomWord: (payload: CreateCustomWordPayload) =>
+    apiFetch<{ word: StudyWordItem }>('/api/words/custom', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCustomWord: (wordId: string) =>
+    apiFetch<{ deletedWordId: string }>(
+      `/api/words/custom/${encodeURIComponent(wordId)}`,
+      { method: 'DELETE' }
+    ),
 
   getFavorites: () => apiFetch<{ words: StudyWordItem[] }>('/api/words/favorites'),
 
@@ -315,6 +344,12 @@ export const api = {
 
   getLeaderboard: (period: LeaderboardPeriod) =>
     apiFetch<LeaderboardResponse>(`/api/leaderboard?period=${encodeURIComponent(period)}`),
+
+  toggleCheer: (targetUserId: string) =>
+    apiFetch<CheerResponse>(
+      `/api/leaderboard/${encodeURIComponent(targetUserId)}/cheer`,
+      { method: 'POST' }
+    ),
 };
 
 // ---------------------------------------------------------------------------

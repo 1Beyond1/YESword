@@ -59,3 +59,21 @@ export const wordNoteSchema = z.object({
 export const masterWordSchema = z.object({
   mastered: z.boolean().default(true),
 });
+
+export const createCustomWordSchema = z.object({
+  word: z
+    .string()
+    .trim()
+    .min(1, '请输入英文单词或短语')
+    .max(60, '词条长度不能超过 60 字符')
+    .regex(/^[a-zA-Z][a-zA-Z\s'-]*$/, '词条请以英文字母开头，仅支持英文、空格、撇号与连字符'),
+  phoneticUs: z.string().trim().max(48).optional().default(''),
+  phoneticUk: z.string().trim().max(48).optional().default(''),
+  pos: z.string().trim().max(16).optional().default('n.'),
+  meaningZh: z.string().trim().min(1, '请输入中文释义').max(200, '释义最多 200 字'),
+  meaningEn: z.string().trim().max(240).optional().default(''),
+  exampleEn: z.string().trim().max(300).optional().default(''),
+  exampleZh: z.string().trim().max(300).optional().default(''),
+  etymology: z.string().trim().max(240).optional().default(''),
+  note: z.string().trim().max(300).optional().default(''),
+});

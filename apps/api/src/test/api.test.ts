@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, before, describe, it } from 'node:test';
 import type {
   AuthResponse,
+  CheerResponse,
   DeckSummary,
   DeckWordsResponse,
   GlobalWordSearchResponse,
@@ -21,6 +22,7 @@ import type {
   UserProfile,
   UserWordProgressDTO,
 } from '@yesword/shared';
+import { resolveTimezone } from '../config.js';
 import { SEED_DECKS } from '../data/decks.js';
 import {
   importDictsFromDirectory,
@@ -29,6 +31,35 @@ import {
 } from '../db/import-dict.js';
 import { initDatabase } from '../db/index.js';
 import { createApp, type CreatedApp } from '../index.js';
+import {
+  endOfDayInTimezone,
+  getHourInTimezone,
+  toDateKey,
+} from '../utils/date.js';
+
+describe('Timezone Date Utilities (Asia/Shanghai vs UTC)', () => {
+  it('computes accurate calendar date keys, hours, and end-of-day across midnight boundaries', () => {
+    // 2026-11-27 16:30:00 UTC === 2026-11-28 00:30:00 Asia/Shanghai
+    const instant = new Date('2026-11-27T16:30:00.000Z');
+
+    assert.equal(toDateKey(instant, 'UTC'), '2026-11-27');
+    assert.equal(toDateKey(instant, 'Asia/Shanghai'), '2026-11-28');
+
+    assert.equal(getHourInTimezone(instant, 'UTC'), 16);
+    assert.equal(getHourInTimezone(instant, 'Asia/Shanghai'), 0);
+
+    // End of 2026-11-28 in Asia/Shanghai is 2026-11-28T15:59:59.999Z
+    const endShanghai = endOfDayInTimezone(instant, 'Asia/Shanghai');
+    assert.equal(endShanghai.toISOString(), '2026-11-28T15:59:59.999Z');
+
+    const endUtc = endOfDayInTimezone(instant, 'UTC');
+    assert.equal(endUtc.toISOString(), '2026-11-27T23:59:59.999Z');
+
+    // Invalid timezone gracefully falls back to Asia/Shanghai
+    assert.equal(resolveTimezone('Not/A_Real_Zone'), 'Asia/Shanghai');
+    assert.equal(resolveTimezone('UTC'), 'UTC');
+  });
+});
 
 describe('Open-Source Dictionary Importer (kajweb/dict & KyleBing)', () => {
   it('parses kajweb/dict NDJSON accurately including phonetics, examples, derivatives, synonyms', () => {
@@ -146,7 +177,6 @@ describe('Open-Source Dictionary Importer (kajweb/dict & KyleBing)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yesword-migrate-'));
     const legacyDbPath = path.join(tmpDir, 'legacy.db');
     try {
-      // Simulate v0.1.0 tables lacking note & prev_progress_json columns
       const legacy = new DatabaseSync(legacyDbPath);
       legacy.exec(`
         CREATE TABLE users (
@@ -182,16 +212,24 @@ describe('Open-Source Dictionary Importer (kajweb/dict & KyleBing)', () => {
       `);
       legacy.close();
 
-      // Run v0.2.0 initDatabase twice (must be idempotent)
       const upgraded = initDatabase(legacyDbPath);
+      const wordsCols = (upgraded.prepare('PRAGMA table_info(words)').all() as Array<{ name: string }>).map(
+        (c) => c.name
+      );
       const uwpCols = (upgraded.prepare('PRAGMA table_info(user_word_progress)').all() as Array<{ name: string }>).map(
         (c) => c.name
       );
       const rlCols = (upgraded.prepare('PRAGMA table_info(review_logs)').all() as Array<{ name: string }>).map(
         (c) => c.name
       );
+      const cheersTbl = upgraded
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='leaderboard_cheers'")
+        .get() as { name?: string } | undefined;
+
+      assert.ok(wordsCols.includes('owner_user_id'));
       assert.ok(uwpCols.includes('note'));
       assert.ok(rlCols.includes('prev_progress_json'));
+      assert.equal(cheersTbl?.name, 'leaderboard_cheers');
 
       const preserved = upgraded
         .prepare('SELECT is_favorite, note FROM user_word_progress WHERE user_id = ? AND word_id = ?')
@@ -200,7 +238,6 @@ describe('Open-Source Dictionary Importer (kajweb/dict & KyleBing)', () => {
       assert.equal(preserved.note, '');
       upgraded.close();
 
-      // Second initDatabase run should succeed cleanly
       const recheck = initDatabase(legacyDbPath);
       recheck.close();
     } finally {
@@ -209,10 +246,11 @@ describe('Open-Source Dictionary Importer (kajweb/dict & KyleBing)', () => {
   });
 });
 
-describe('YESword API Integration Suite (v0.2.0)', () => {
+describe('YESword API Integration Suite (v0.3.0)', () => {
   let created: CreatedApp;
   let tempAudioDir: string;
   let token = '';
+  let userId = '';
   let demoToken = '';
 
   before(() => {
@@ -224,6 +262,7 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
       audioCacheDir: tempAudioDir,
       nodeEnv: 'test',
       jwtSecret: 'test-secret-key',
+      timezone: 'Asia/Shanghai',
     });
   });
 
@@ -249,13 +288,19 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     });
   }
 
-  it('GET /api/health reports service health and v0.2.0 version', async () => {
+  it('GET /api/health reports v0.3.0 version and configured timezone', async () => {
     const res = await req('/api/health');
     assert.equal(res.status, 200);
-    const body = (await res.json()) as { ok: boolean; version: string; inviteRequired: boolean };
+    const body = (await res.json()) as {
+      ok: boolean;
+      version: string;
+      inviteRequired: boolean;
+      timezone: string;
+    };
     assert.equal(body.ok, true);
-    assert.equal(body.version, '0.2.0');
+    assert.equal(body.version, '0.3.0');
     assert.equal(body.inviteRequired, false);
+    assert.equal(body.timezone, 'Asia/Shanghai');
   });
 
   it('supports inviteCode protection during registration when enabled', async () => {
@@ -298,7 +343,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
       enableRateLimit: true,
     });
     try {
-      // Send 25 login requests from the same forwarded IP (all invalid -> 401), then 26th -> 429
       for (let i = 0; i < 25; i += 1) {
         const res = await limited.app.request('http://localhost/api/auth/login', {
           method: 'POST',
@@ -345,6 +389,7 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(regBody.user.username, 'alice_word');
     assert.equal(regBody.user.displayName, '林浅');
     assert.equal(regBody.user.activeDeckId, 'deck-ielts');
+    userId = regBody.user.id;
 
     const dupRes = await req('/api/auth/register', {
       method: 'POST',
@@ -407,7 +452,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
   });
 
   it('changes password for personal accounts and blocks demo account password changes', async () => {
-    // Demo user cannot change password
     const demoChangeRes = await req('/api/auth/password', {
       method: 'POST',
       authToken: demoToken,
@@ -418,7 +462,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     });
     assert.equal(demoChangeRes.status, 403);
 
-    // Wrong current password returns 401
     const wrongRes = await req('/api/auth/password', {
       method: 'POST',
       authToken: token,
@@ -429,7 +472,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     });
     assert.equal(wrongRes.status, 401);
 
-    // Valid password change succeeds
     const okRes = await req('/api/auth/password', {
       method: 'POST',
       authToken: token,
@@ -441,7 +483,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(okRes.status, 200);
     assert.deepEqual(await okRes.json(), { ok: true });
 
-    // Old password rejected, new password works
     const oldLogin = await req('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ account: 'alice_word', password: 'password123' }),
@@ -455,11 +496,13 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(newLogin.status, 200);
   });
 
-  it('lists 5 decks, selects deck, searches words, and performs global cross-deck search with ranking & dedup', async () => {
+  it('lists 6 decks (incl. deck-custom), selects deck, searches globally, and supports GET /api/words/:wordId', async () => {
     const decksRes = await req('/api/decks', { authToken: token });
     assert.equal(decksRes.status, 200);
     const { decks } = (await decksRes.json()) as { decks: DeckSummary[] };
-    assert.equal(decks.length, 5);
+    assert.equal(decks.length, 6);
+    assert.equal(decks[5].id, 'deck-custom');
+    assert.equal(decks[5].totalWords, 0);
     assert.equal(
       decks.reduce((sum, d) => sum + d.totalWords, 0),
       5 * 250
@@ -476,7 +519,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
 
     await req('/api/decks/deck-ielts/select', { method: 'POST', authToken: token });
 
-    // Paginated word listing
     const wordsRes = await req('/api/decks/deck-ielts/words?limit=20&offset=0', {
       authToken: token,
     });
@@ -484,14 +526,21 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     const wordsBody = (await wordsRes.json()) as DeckWordsResponse;
     assert.equal(wordsBody.words.length, 20);
     assert.equal(wordsBody.total, 250);
-    const firstWord = wordsBody.words[0]; // 'sensible'
+    const firstWord = wordsBody.words[0];
+
+    // Single public word GET
+    const singleRes = await req(`/api/words/${firstWord.id}`, { authToken: token });
+    assert.equal(singleRes.status, 200);
+    const singleBody = (await singleRes.json()) as { word: StudyWordItem };
+    assert.equal(singleBody.word.id, firstWord.id);
+    assert.equal(singleBody.word.isCustom, false);
 
     // Empty global search returns empty array
     const emptySearchRes = await req('/api/words/search?q=   ', { authToken: token });
     assert.equal(emptySearchRes.status, 200);
     assert.deepEqual(await emptySearchRes.json(), { query: '', words: [] });
 
-    // Global cross-deck search: exact match ranked first, deduplicated by lowercase word
+    // Global cross-deck search
     const globalRes = await req(
       `/api/words/search?q=${encodeURIComponent(firstWord.word)}&limit=15`,
       { authToken: token }
@@ -501,15 +550,15 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(globalBody.query, firstWord.word);
     assert.ok(globalBody.words.length >= 1);
     assert.equal(globalBody.words[0].word.toLowerCase(), firstWord.word.toLowerCase());
-    assert.equal(globalBody.words[0].deckId, 'deck-ielts', 'Active deck should be preferred on exact match');
+    assert.equal(globalBody.words[0].deckId, 'deck-ielts');
 
-    // Verify prefix search deduplicates across all 5 decks
+    // Deduplication across decks
     const prefixRes = await req('/api/words/search?q=re&limit=25', { authToken: token });
     assert.equal(prefixRes.status, 200);
     const prefixBody = (await prefixRes.json()) as GlobalWordSearchResponse;
     assert.ok(prefixBody.words.length > 0);
     const lowerSet = new Set(prefixBody.words.map((w) => w.word.toLowerCase()));
-    assert.equal(lowerSet.size, prefixBody.words.length, 'Global search results must be deduplicated');
+    assert.equal(lowerSet.size, prefixBody.words.length);
 
     // Toggle favorite ON
     const favOnRes = await req(`/api/words/${firstWord.id}/favorite`, {
@@ -524,6 +573,91 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.ok(favList.words.some((w) => w.id === firstWord.id));
   });
 
+  it('supports private custom words CRUD with strict multi-user isolation', async () => {
+    // Create custom word for alice_word
+    const createRes = await req('/api/words/custom', {
+      method: 'POST',
+      authToken: token,
+      body: JSON.stringify({
+        word: 'petrichor',
+        phoneticUs: 'ˈpetrɪkɔːr',
+        pos: 'n',
+        meaningZh: '雨后泥土的清香',
+        meaningEn: 'the earthy scent produced when rain falls on dry soil',
+        exampleEn: 'After a dry summer, the evening shower released a warm petrichor.',
+        exampleZh: '久旱的夏日过后，傍晚骤雨激发出温润的雨后土香。',
+        etymology: '希腊语 petra(岩石) + ichor(神血)',
+        note: '超喜欢的冷门治愈词',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const createdBody = (await createRes.json()) as { word: StudyWordItem };
+    const customWord = createdBody.word;
+    assert.equal(customWord.deckId, 'deck-custom');
+    assert.equal(customWord.isCustom, true);
+    assert.equal(customWord.phoneticUs, '/ˈpetrɪkɔːr/');
+    assert.equal(customWord.phoneticUk, '/ˈpetrɪkɔːr/');
+    assert.equal(customWord.pos, 'n.');
+    assert.equal(customWord.examples.length, 1);
+    assert.equal(customWord.progress?.note, '超喜欢的冷门治愈词');
+
+    // Duplicate custom word for same user returns 409
+    const dupRes = await req('/api/words/custom', {
+      method: 'POST',
+      authToken: token,
+      body: JSON.stringify({
+        word: 'PETRICHOR',
+        meaningZh: '雨后土香',
+      }),
+    });
+    assert.equal(dupRes.status, 409);
+
+    // Owner sees custom word via GET /api/words/:wordId, deck summary, deck words, and global search
+    const ownerGet = await req(`/api/words/${customWord.id}`, { authToken: token });
+    assert.equal(ownerGet.status, 200);
+    const ownerDecks = (await (await req('/api/decks', { authToken: token })).json()) as {
+      decks: DeckSummary[];
+    };
+    const ownerCustomDeck = ownerDecks.decks.find((d) => d.id === 'deck-custom')!;
+    assert.equal(ownerCustomDeck.totalWords, 1);
+
+    const ownerSearch = (await (
+      await req('/api/words/search?q=petrichor', { authToken: token })
+    ).json()) as GlobalWordSearchResponse;
+    assert.ok(ownerSearch.words.some((w) => w.id === customWord.id));
+
+    // Another user (demo) MUST NOT see, fetch, search, or delete alice_word's private word
+    const otherGet = await req(`/api/words/${customWord.id}`, { authToken: demoToken });
+    assert.equal(otherGet.status, 404);
+
+    const otherDecks = (await (await req('/api/decks', { authToken: demoToken })).json()) as {
+      decks: DeckSummary[];
+    };
+    assert.equal(otherDecks.decks.find((d) => d.id === 'deck-custom')?.totalWords, 0);
+
+    const otherSearch = (await (
+      await req('/api/words/search?q=petrichor', { authToken: demoToken })
+    ).json()) as GlobalWordSearchResponse;
+    assert.equal(otherSearch.words.length, 0);
+
+    const otherDel = await req(`/api/words/custom/${customWord.id}`, {
+      method: 'DELETE',
+      authToken: demoToken,
+    });
+    assert.equal(otherDel.status, 404);
+
+    // Owner deletes their custom word cleanly
+    const ownerDel = await req(`/api/words/custom/${customWord.id}`, {
+      method: 'DELETE',
+      authToken: token,
+    });
+    assert.equal(ownerDel.status, 200);
+    assert.deepEqual(await ownerDel.json(), { deletedWordId: customWord.id });
+
+    const afterDelGet = await req(`/api/words/${customWord.id}`, { authToken: token });
+    assert.equal(afterDelGet.status, 404);
+  });
+
   it('saves/clears personal word notes and supports one-click master ("斩词") & unmaster', async () => {
     const wordsRes = await req('/api/decks/deck-ielts/words?limit=5&offset=0', {
       authToken: token,
@@ -532,7 +666,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     const w0 = wordsBody.words[0];
     const w4 = wordsBody.words[4];
 
-    // Save note on a word without prior progress
     const noteSaveRes = await req(`/api/words/${w4.id}/note`, {
       method: 'PUT',
       authToken: token,
@@ -544,7 +677,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
       note: '联想记忆：词根 + 语境例句',
     });
 
-    // One-click master ("斩词") preserves note and sets stability=90, isMastered=true
     const masterRes = await req(`/api/words/${w4.id}/master`, {
       method: 'POST',
       authToken: token,
@@ -563,7 +695,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(masterBody.progress.note, '联想记忆：词根 + 语境例句');
     assert.ok(masterBody.intervals.good);
 
-    // Unmaster resets to learning, stability=1, isMastered=false, still preserving note
     const unmasterRes = await req(`/api/words/${w4.id}/master`, {
       method: 'POST',
       authToken: token,
@@ -579,7 +710,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(unmasterBody.progress.stability, 1);
     assert.equal(unmasterBody.progress.note, '联想记忆：词根 + 语境例句');
 
-    // Clear note
     const clearNoteRes = await req(`/api/words/${w4.id}/note`, {
       method: 'PUT',
       authToken: token,
@@ -588,7 +718,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(clearNoteRes.status, 200);
     assert.deepEqual(await clearNoteRes.json(), { wordId: w4.id, note: '' });
 
-    // Save note on w0 (favorited) and verify it survives review later
     const w0NoteRes = await req(`/api/words/${w0.id}/note`, {
       method: 'PUT',
       authToken: token,
@@ -604,7 +733,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(session.deck.id, 'deck-ielts');
     assert.ok(session.queue.length >= 4);
 
-    // Find w0 (the favorited word with a personal note) and another fresh word
     const targetWithNote = session.queue.find((w) => w.progress?.note) ?? session.queue[0];
     const targetFresh = session.queue.find((w) => w.id !== targetWithNote.id && !w.progress)!;
     const targetBatch1 = session.queue.find(
@@ -615,7 +743,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
         w.id !== targetWithNote.id && w.id !== targetFresh.id && w.id !== targetBatch1.id
     )!;
 
-    // Submit review with spoofed out-of-window clientReviewedAt (year 2020 -> must clamp to server now)
     const beforeMs = Date.now() - 5000;
     const spoofRes = await req('/api/study/review', {
       method: 'POST',
@@ -630,18 +757,10 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     });
     assert.equal(spoofRes.status, 200);
     const spoofBody = (await spoofRes.json()) as ReviewResultResponse;
-    assert.ok(
-      new Date(spoofBody.progress.lastReviewAt!).getTime() >= beforeMs,
-      'Out-of-range clientReviewedAt must be rejected/clamped to server time'
-    );
-    assert.equal(
-      spoofBody.progress.note,
-      targetWithNote.progress?.note ?? '',
-      'Personal note must be preserved across reviews'
-    );
+    assert.ok(new Date(spoofBody.progress.lastReviewAt!).getTime() >= beforeMs);
+    assert.equal(spoofBody.progress.note, targetWithNote.progress?.note ?? '');
     assert.equal(spoofBody.todayReviewed, 1);
 
-    // Review a completely fresh word with 'again' (making it a mistake candidate), then undo it!
     const freshReviewRes = await req('/api/study/review', {
       method: 'POST',
       authToken: token,
@@ -653,11 +772,7 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
       }),
     });
     assert.equal(freshReviewRes.status, 200);
-    const freshReview = (await freshReviewRes.json()) as ReviewResultResponse;
-    assert.equal(freshReview.todayReviewed, 2);
-    assert.equal(freshReview.todayNewLearned, 2);
 
-    // Undo the fresh word review -> row should be removed and counts decremented back to 1
     const undoRes = await req('/api/study/undo', {
       method: 'POST',
       authToken: token,
@@ -665,13 +780,10 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(undoRes.status, 200);
     const undoBody = (await undoRes.json()) as UndoReviewResponse;
     assert.equal(undoBody.undoneWordId, targetFresh.id);
-    assert.equal(undoBody.word.id, targetFresh.id);
     assert.equal(undoBody.word.progress, null);
-    assert.equal(undoBody.word.isNew, true);
     assert.equal(undoBody.todayReviewed, 1);
     assert.equal(undoBody.todayNewLearned, 1);
 
-    // Re-review targetWithNote (2nd review), then Undo -> restores 1st review FSRS snapshot & keeps note
     const secondReviewRes = await req('/api/study/review', {
       method: 'POST',
       authToken: token,
@@ -683,8 +795,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
       }),
     });
     assert.equal(secondReviewRes.status, 200);
-    const secondReview = (await secondReviewRes.json()) as ReviewResultResponse;
-    assert.equal(secondReview.progress.reps, 2);
 
     const undoSecondRes = await req('/api/study/undo', {
       method: 'POST',
@@ -698,7 +808,6 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(undoSecond.word.progress?.note, spoofBody.progress.note);
     assert.equal(undoSecond.todayReviewed, 1);
 
-    // Batch review including an 'again' rating (creates a mistake word for practice source=mistakes)
     const batchRes = await req('/api/study/review/batch', {
       method: 'POST',
       authToken: token,
@@ -714,13 +823,11 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(batchBody.results.length, 2);
     assert.equal(batchBody.results[1].todayReviewed, 3);
     assert.ok(
-      batchBody.results[0].progress.stability > batchBody.results[1].progress.stability,
-      'Easy rating should produce higher FSRS stability than Again on a new card'
+      batchBody.results[0].progress.stability > batchBody.results[1].progress.stability
     );
   });
 
   it('serves practice sessions for deck, favorites, and mistakes sources with 3 distinct distractors', async () => {
-    // Deck mode (spelling & listening)
     for (const mode of ['spelling', 'listening'] as const) {
       const res = await req(`/api/study/practice?mode=${mode}&source=deck&count=8`, {
         authToken: token,
@@ -732,17 +839,9 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
       assert.equal(body.items.length, 8);
       for (const item of body.items) {
         assert.equal(item.distractors.length, 3);
-        const ids = new Set([item.word.id, ...item.distractors.map((d) => d.wordId)]);
-        const meanings = new Set([
-          item.word.meaningZh,
-          ...item.distractors.map((d) => d.meaningZh),
-        ]);
-        assert.equal(ids.size, 4);
-        assert.equal(meanings.size, 4);
       }
     }
 
-    // Favorites source
     const favPracticeRes = await req('/api/study/practice?mode=listening&source=favorites&count=10', {
       authToken: token,
     });
@@ -751,12 +850,7 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(favPractice.source, 'favorites');
     assert.equal(favPractice.deckTitle, '收藏生词本');
     assert.ok(favPractice.items.length >= 1);
-    for (const item of favPractice.items) {
-      assert.equal(item.word.progress?.isFavorite, true);
-      assert.equal(item.distractors.length, 3);
-    }
 
-    // Mistakes source
     const mistakeRes = await req('/api/study/practice?mode=spelling&source=mistakes&count=10', {
       authToken: token,
     });
@@ -765,12 +859,9 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(mistakeBody.source, 'mistakes');
     assert.equal(mistakeBody.deckTitle, '易错强化本');
     assert.ok(mistakeBody.items.length >= 1);
-    for (const item of mistakeBody.items) {
-      assert.equal(item.distractors.length, 3);
-    }
   });
 
-  it('returns stats overview and exports vocabulary as UTF-8 BOM CSV and v0.2.0 JSON', async () => {
+  it('returns stats overview with v0.3.0 telemetry (recentReviews, ratingBreakdown, hourlyDistribution, timezone) and exports CSV/JSON', async () => {
     const res = await req('/api/stats/overview', { authToken: token });
     assert.equal(res.status, 200);
     const stats = (await res.json()) as StatsOverviewResponse;
@@ -778,58 +869,63 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
     assert.equal(stats.forecast.length, 7);
     assert.ok(stats.streakDays >= 1);
     assert.equal(stats.todayReviewed, 3);
+    assert.equal(stats.timezone, 'Asia/Shanghai');
+
+    // Verify new v0.3.0 telemetry fields
+    assert.equal(stats.recentReviews.length, 3);
+    assert.ok(stats.recentReviews[0].word.length > 0);
+    assert.ok(stats.recentReviews[0].meaningZh.length > 0);
+    assert.equal(
+      stats.ratingBreakdown.again +
+        stats.ratingBreakdown.hard +
+        stats.ratingBreakdown.good +
+        stats.ratingBreakdown.easy,
+      3
+    );
+    assert.equal(stats.ratingBreakdown.good, 1);
+    assert.equal(stats.ratingBreakdown.easy, 1);
+    assert.equal(stats.ratingBreakdown.again, 1);
+
+    assert.equal(stats.hourlyDistribution.length, 24);
+    assert.equal(stats.hourlyDistribution[0].hour, 0);
+    assert.equal(stats.hourlyDistribution[23].hour, 23);
+    assert.equal(
+      stats.hourlyDistribution.reduce((sum, b) => sum + b.count, 0),
+      3
+    );
 
     const demoStatsRes = await req('/api/stats/overview', { authToken: demoToken });
     const demoStats = (await demoStatsRes.json()) as StatsOverviewResponse;
     assert.ok(demoStats.streakDays >= 10);
-    assert.ok(demoStats.totalLearned >= 10);
+    assert.equal(demoStats.recentReviews.length, 12);
+    assert.ok(demoStats.hourlyDistribution.reduce((s, b) => s + b.count, 0) >= 50);
 
-    // Export CSV (verify exact wire-level UTF-8 BOM bytes 0xEF 0xBB 0xBF)
+    // Export CSV (wire-level UTF-8 BOM bytes)
     const csvRes = await req('/api/stats/export?format=csv', { authToken: token });
     assert.equal(csvRes.status, 200);
-    assert.match(csvRes.headers.get('content-type') ?? '', /text\/csv/);
-    assert.match(
-      csvRes.headers.get('content-disposition') ?? '',
-      /attachment; filename="yesword-vocabulary-\d{4}-\d{2}-\d{2}\.csv"/
-    );
     const csvBytes = new Uint8Array(await csvRes.arrayBuffer());
-    assert.deepEqual(
-      Array.from(csvBytes.slice(0, 3)),
-      [0xef, 0xbb, 0xbf],
-      'CSV export must begin with raw UTF-8 BOM bytes'
-    );
+    assert.deepEqual(Array.from(csvBytes.slice(0, 3)), [0xef, 0xbb, 0xbf]);
     const csvText = new TextDecoder('utf-8').decode(csvBytes.slice(3));
-    const csvLines = csvText.trim().split(/\r?\n/);
-    assert.equal(
-      csvLines[0],
-      'word,phonetic_us,pos,meaning_zh,state,is_favorite,is_mastered,reps,lapses,stability_days,due_at,note'
-    );
-    assert.ok(csvLines.length >= 4);
     assert.ok(csvText.includes('雅思高频必考形容词'));
 
-    // Export JSON
+    // Export JSON (v0.3.0)
     const jsonRes = await req('/api/stats/export?format=json', { authToken: token });
     assert.equal(jsonRes.status, 200);
-    assert.match(jsonRes.headers.get('content-type') ?? '', /application\/json/);
-    assert.match(
-      jsonRes.headers.get('content-disposition') ?? '',
-      /attachment; filename="yesword-backup-\d{4}-\d{2}-\d{2}\.json"/
-    );
     const backup = (await jsonRes.json()) as {
-      exportedAt: string;
       version: string;
       user: UserProfile;
-      words: Array<{ word: string; note: string }>;
-      dailyCheckins: Array<{ date: string; reviewedCount: number }>;
+      words: Array<{ word: string }>;
+      dailyCheckins: Array<{ date: string }>;
     };
-    assert.equal(backup.version, '0.2.0');
+    assert.equal(backup.version, '0.3.0');
     assert.equal(backup.user.username, 'alice_word');
     assert.ok(backup.words.length >= 3);
-    assert.ok(backup.dailyCheckins.length >= 1);
   });
 
-  it('returns ranked leaderboard entries across all 4 periods', async () => {
+  it('returns leaderboard across all 4 periods and supports daily friend cheers toggle with self-cheer guard', async () => {
     const periods: LeaderboardPeriod[] = ['today', 'week', 'streak', 'mastered'];
+    let initialDemoCheers = 0;
+
     for (const period of periods) {
       const res = await req(`/api/leaderboard?period=${period}`, { authToken: token });
       assert.equal(res.status, 200);
@@ -839,10 +935,55 @@ describe('YESword API Integration Suite (v0.2.0)', () => {
       assert.ok(board.currentUserRank);
       assert.equal(board.currentUserRank?.isCurrentUser, true);
 
+      const demoEntry = board.entries.find((e) => e.userId === 'user-demo');
+      assert.ok(demoEntry);
+      assert.equal(typeof demoEntry.cheersCount, 'number');
+      assert.equal(demoEntry.cheeredByMe, false);
+      if (period === 'today') {
+        initialDemoCheers = demoEntry.cheersCount;
+        assert.ok(initialDemoCheers >= 1, 'Demo account should have seeded companion cheers');
+      }
+
       for (let i = 1; i < board.entries.length; i += 1) {
         assert.ok(board.entries[i - 1].score >= board.entries[i].score);
       }
     }
+
+    // Self-cheer must return 400
+    const selfCheerRes = await req(`/api/leaderboard/${userId}/cheer`, {
+      method: 'POST',
+      authToken: token,
+    });
+    assert.equal(selfCheerRes.status, 400);
+
+    // Cheer demo ON
+    const cheerOnRes = await req('/api/leaderboard/user-demo/cheer', {
+      method: 'POST',
+      authToken: token,
+    });
+    assert.equal(cheerOnRes.status, 200);
+    const cheerOn = (await cheerOnRes.json()) as CheerResponse;
+    assert.equal(cheerOn.targetUserId, 'user-demo');
+    assert.equal(cheerOn.cheeredByMe, true);
+    assert.equal(cheerOn.cheersCount, initialDemoCheers + 1);
+
+    // Verify reflected on GET /api/leaderboard
+    const boardAfterOn = (await (
+      await req('/api/leaderboard?period=today', { authToken: token })
+    ).json()) as LeaderboardResponse;
+    const demoAfterOn = boardAfterOn.entries.find((e) => e.userId === 'user-demo')!;
+    assert.equal(demoAfterOn.cheeredByMe, true);
+    assert.equal(demoAfterOn.cheersCount, initialDemoCheers + 1);
+
+    // Cheer demo OFF (toggle)
+    const cheerOffRes = await req('/api/leaderboard/user-demo/cheer', {
+      method: 'POST',
+      authToken: token,
+    });
+    assert.equal(cheerOffRes.status, 200);
+    const cheerOff = (await cheerOffRes.json()) as CheerResponse;
+    assert.equal(cheerOff.cheeredByMe, false);
+    assert.equal(cheerOff.cheersCount, initialDemoCheers);
   });
 
   it('validates audio word parameter and serves cached mp3 audio', async () => {

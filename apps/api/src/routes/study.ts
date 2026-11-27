@@ -64,15 +64,18 @@ function processSingleReview(
   db: DatabaseSync,
   userId: string,
   submission: ReviewSubmission,
-  fallbackNow: Date
+  fallbackNow: Date,
+  timeZone: string
 ): ReviewResultResponse | { error: string; status: 404 } {
-  const wordExists = db.prepare('SELECT id FROM words WHERE id = ?').get(submission.wordId);
+  const wordExists = db
+    .prepare('SELECT id FROM words WHERE id = ? AND (owner_user_id IS NULL OR owner_user_id = ?)')
+    .get(submission.wordId, userId);
   if (!wordExists) {
     return { error: `单词 ${submission.wordId} 不存在`, status: 404 };
   }
 
   const effectiveNow = resolveEffectiveReviewTime(submission.clientReviewedAt, fallbackNow);
-  const reviewDate = toDateKey(effectiveNow);
+  const reviewDate = toDateKey(effectiveNow, timeZone);
   const durationMs = Math.max(0, Math.floor(submission.durationMs ?? 0));
 
   const existingRow = toPlainRow(
@@ -161,8 +164,8 @@ function processSingleReview(
       duration_ms = daily_checkins.duration_ms + excluded.duration_ms
   `).run(userId, reviewDate, wasNew ? 1 : 0, durationMs);
 
-  const today = getTodayCheckIn(db, userId, fallbackNow);
-  const { streakDays } = computeStreakInfo(db, userId, fallbackNow);
+  const today = getTodayCheckIn(db, userId, fallbackNow, timeZone);
+  const { streakDays } = computeStreakInfo(db, userId, fallbackNow, timeZone);
 
   const progress: UserWordProgressDTO = {
     wordId: submission.wordId,
@@ -193,6 +196,7 @@ function processSingleReview(
 export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
   const requireAuth = createRequireAuth(db, config.jwtSecret);
+  const timeZone = config.timezone;
 
   app.use('*', requireAuth);
 
@@ -211,8 +215,8 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
       return c.json({ error: '词书不存在' }, 404);
     }
 
-    const today = getTodayCheckIn(db, userId, now);
-    const { streakDays } = computeStreakInfo(db, userId, now);
+    const today = getTodayCheckIn(db, userId, now, timeZone);
+    const { streakDays } = computeStreakInfo(db, userId, now, timeZone);
 
     const { dailyNewLimit, dailyReviewLimit } = user.settings;
     const extraNewRaw = c.req.query('extraNew');
@@ -233,10 +237,13 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
           SELECT COUNT(*) AS cnt
           FROM words w
           INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-          WHERE w.deck_id = ? AND p.state != 'new' AND p.due_at <= ?
+          WHERE w.deck_id = ?
+            AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
+            AND p.state != 'new'
+            AND p.due_at <= ?
         `
         )
-        .get(userId, deckId, nowIso)
+        .get(userId, deckId, userId, nowIso)
     );
     const totalDue = Number(totalDueRow?.cnt ?? 0);
 
@@ -249,12 +256,15 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
                 SELECT ${WORD_PROGRESS_SELECT}
                 FROM words w
                 INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-                WHERE w.deck_id = ? AND p.state != 'new' AND p.due_at <= ?
+                WHERE w.deck_id = ?
+                  AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
+                  AND p.state != 'new'
+                  AND p.due_at <= ?
                 ORDER BY p.due_at ASC
                 LIMIT ?
               `
               )
-              .all(userId, deckId, nowIso, remainingReviews)
+              .all(userId, deckId, userId, nowIso, remainingReviews)
           )
         : [];
 
@@ -267,12 +277,14 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
                 SELECT ${WORD_PROGRESS_SELECT}
                 FROM words w
                 LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-                WHERE w.deck_id = ? AND (p.word_id IS NULL OR p.state = 'new')
+                WHERE w.deck_id = ?
+                  AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
+                  AND (p.word_id IS NULL OR p.state = 'new')
                 ORDER BY w.frequency_rank ASC
                 LIMIT ?
               `
               )
-              .all(userId, deckId, newAllowance)
+              .all(userId, deckId, userId, newAllowance)
           )
         : [];
 
@@ -316,7 +328,7 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
 
     const now = new Date();
     const outcome = runInTransaction(db, () =>
-      processSingleReview(db, userId, parsed.data, now)
+      processSingleReview(db, userId, parsed.data, now, timeZone)
     );
 
     if ('error' in outcome) {
@@ -349,7 +361,7 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     const outcome = runInTransaction(db, () => {
       const results: ReviewResultResponse[] = [];
       for (const item of parsed.data.reviews) {
-        const res = processSingleReview(db, userId, item, now);
+        const res = processSingleReview(db, userId, item, now, timeZone);
         if ('error' in res) {
           throw Object.assign(new Error(res.error), { status: res.status });
         }
@@ -395,7 +407,9 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
     runInTransaction(db, () => {
       const currentMeta = toPlainRow(
         db
-          .prepare('SELECT is_favorite, note FROM user_word_progress WHERE user_id = ? AND word_id = ?')
+          .prepare(
+            'SELECT is_favorite, note FROM user_word_progress WHERE user_id = ? AND word_id = ?'
+          )
           .get(userId, wordId)
       );
       const currentFav = Number(currentMeta?.is_favorite ?? 0) === 1;
@@ -497,8 +511,8 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
       return c.json({ error: '单词不存在' }, 404);
     }
 
-    const today = getTodayCheckIn(db, userId, now);
-    const { streakDays } = computeStreakInfo(db, userId, now);
+    const today = getTodayCheckIn(db, userId, now, timeZone);
+    const { streakDays } = computeStreakInfo(db, userId, now, timeZone);
 
     const response: UndoReviewResponse = {
       undoneWordId: wordId,
@@ -554,12 +568,14 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
             SELECT ${WORD_PROGRESS_SELECT}
             FROM words w
             INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-            WHERE w.deck_id = ? AND p.state != 'new'
+            WHERE w.deck_id = ?
+              AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
+              AND p.state != 'new'
             ORDER BY RANDOM()
             LIMIT ?
           `
           )
-          .all(userId, deckId, count)
+          .all(userId, deckId, userId, count)
       );
 
       const remaining = Math.max(0, count - learnedRows.length);
@@ -572,12 +588,14 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
                   SELECT ${WORD_PROGRESS_SELECT}
                   FROM words w
                   LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-                  WHERE w.deck_id = ? AND (p.word_id IS NULL OR p.state = 'new')
+                  WHERE w.deck_id = ?
+                    AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
+                    AND (p.word_id IS NULL OR p.state = 'new')
                   ORDER BY w.frequency_rank ASC
                   LIMIT ?
                 `
                 )
-                .all(userId, deckId, remaining * 3)
+                .all(userId, deckId, userId, remaining * 3)
             )
           : [];
 
@@ -592,12 +610,12 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
             SELECT ${WORD_PROGRESS_SELECT}
             FROM words w
             INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-            WHERE p.is_favorite = 1
+            WHERE p.is_favorite = 1 AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
             ORDER BY RANDOM()
             LIMIT ?
           `
           )
-          .all(userId, count)
+          .all(userId, userId, count)
       );
       distractorDeckIds = Array.from(new Set(selectedRows.map((r) => String(r.deck_id))));
     } else {
@@ -609,17 +627,20 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
             SELECT ${WORD_PROGRESS_SELECT}
             FROM words w
             INNER JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-            WHERE p.lapses > 0
-               OR p.state = 'relearning'
-               OR EXISTS (
-                 SELECT 1 FROM review_logs rl
-                 WHERE rl.user_id = ? AND rl.word_id = w.id AND rl.rating IN ('again', 'hard')
-               )
+            WHERE (w.owner_user_id IS NULL OR w.owner_user_id = ?)
+              AND (
+                p.lapses > 0
+                OR p.state = 'relearning'
+                OR EXISTS (
+                  SELECT 1 FROM review_logs rl
+                  WHERE rl.user_id = ? AND rl.word_id = w.id AND rl.rating IN ('again', 'hard')
+                )
+              )
             ORDER BY p.lapses DESC, p.difficulty DESC, RANDOM()
             LIMIT ?
           `
           )
-          .all(userId, userId, count)
+          .all(userId, userId, userId, count)
       );
       distractorDeckIds = Array.from(new Set(selectedRows.map((r) => String(r.deck_id))));
     }
@@ -638,17 +659,41 @@ export function createStudyRoutes({ db, config }: AppDeps): Hono<AppBindings> {
             SELECT id, word, meaning_zh, pos
             FROM words
             WHERE deck_id IN (${placeholders})
+              AND (owner_user_id IS NULL OR owner_user_id = ?)
             ORDER BY RANDOM()
             LIMIT ?
           `
           )
-          .all(...targetDecks, poolSize)
+          .all(...targetDecks, userId, poolSize)
       ).map((r) => ({
         wordId: String(r.id),
         word: String(r.word),
         meaningZh: String(r.meaning_zh),
         pos: String(r.pos),
       }));
+
+      // If practicing a small private custom deck (< 8 words), top up distractors from public words
+      if (distractorPool.length < 12) {
+        const extraPublic = toPlainRows(
+          db
+            .prepare(
+              `
+              SELECT id, word, meaning_zh, pos
+              FROM words
+              WHERE owner_user_id IS NULL
+              ORDER BY RANDOM()
+              LIMIT 24
+            `
+            )
+            .all()
+        ).map((r) => ({
+          wordId: String(r.id),
+          word: String(r.word),
+          meaningZh: String(r.meaning_zh),
+          pos: String(r.pos),
+        }));
+        distractorPool.push(...extraPublic);
+      }
     }
 
     const items: PracticeItem[] = selected.map((target) => {

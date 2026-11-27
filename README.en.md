@@ -13,7 +13,7 @@ Calm contextual vocabulary learning. **YESword** is a self-hosted, minimalist ed
 
 Author & Maintainer: [1Beyond1](https://github.com/1Beyond1) · [Repository](https://github.com/1Beyond1/YESword) · [Changelog](CHANGELOG.md)
 
-**Current Version: v0.2.0** — Crafted for desktop, tablet, and mobile browsers (with PWA home-screen support), bundling **18,308 authentic words** across 5 open-source exam decks (CET-4, CET-6, KaoYan, IELTS, TOEFL) with FSRS-5 scheduling, bilingual context cards, global `Cmd/Ctrl + K` quick dictionary lookup, one-click master & true server-side undo, personal cloud-synced word notes, favorites/mistakes focused spelling & listening drills, a 16-week contribution heatmap, friend leaderboards, CSV/JSON data export, high-DPI check-in posters, and single-command Docker Compose + Caddy deployment.
+**Current Version: v0.3.0** — Crafted for desktop, tablet, and mobile browsers (with PWA home-screen support), bundling **18,308 authentic words** across 5 open-source exam decks (CET-4, CET-6, KaoYan, IELTS, TOEFL) plus a **private custom wordbook**, with FSRS-5 scheduling, bilingual context cards, global `Cmd/Ctrl + K` quick dictionary lookup, one-click master & true server-side undo, personal cloud-synced word notes, **Spelling / Listening / Hands-Free Audio Loop** drills across Deck / Favorites / Mistakes, a 16-week heatmap & study rhythm insights, friend leaderboards with daily cheers, CSV/JSON exports, high-DPI check-in posters, timezone-safe (`APP_TIMEZONE`) midnight rollovers, and single-command Docker Compose + Caddy deployment.
 
 ## Interface Preview
 
@@ -97,6 +97,7 @@ Key environment variables (see [.env.example](.env.example)):
 | Variable | Default | Description |
 | --- | --- | --- |
 | `YESWORD_DOMAIN` | `:80` | Domain for Caddy auto-HTTPS (defaults to HTTP port 80 if omitted) |
+| `APP_TIMEZONE` | `Asia/Shanghai` | Timezone for check-in dates, streaks, and daily rollovers (ideal when hosting on a US VPS for users in China) |
 | `PORT` | `3001` | Internal HTTP server port |
 | `NODE_ENV` | `development` | Runtime mode (`production` inside Docker) |
 | `JWT_SECRET` | dev fallback | Secret key for signing JWTs (**must be replaced with a ≥32-char random string in production**) |

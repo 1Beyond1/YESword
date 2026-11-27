@@ -9,6 +9,7 @@ import {
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Layout } from './components/Layout';
 import { ToastContainer } from './components/Toast';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthPage } from './pages/AuthPage';
 import { StudyPage } from './pages/StudyPage';
 import { PracticePage } from './pages/PracticePage';
@@ -101,40 +102,42 @@ const GuestOnly: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
 export const App: React.FC = () => {
   return (
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <AuthBootstrap />
-        <Routes>
-          <Route
-            path="/auth"
-            element={
-              <GuestOnly>
-                <AuthPage />
-              </GuestOnly>
-            }
-          />
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
+          <AuthBootstrap />
+          <Routes>
+            <Route
+              path="/auth"
+              element={
+                <GuestOnly>
+                  <AuthPage />
+                </GuestOnly>
+              }
+            />
 
-          <Route
-            path="/"
-            element={
-              <RequireAuth>
-                <Layout />
-              </RequireAuth>
-            }
-          >
-            <Route index element={<StudyPage />} />
-            <Route path="practice" element={<PracticePage />} />
-            <Route path="decks" element={<DecksPage />} />
-            <Route path="stats" element={<StatsPage />} />
-            <Route path="leaderboard" element={<LeaderboardPage />} />
-            <Route path="settings" element={<SettingsPage />} />
-          </Route>
+            <Route
+              path="/"
+              element={
+                <RequireAuth>
+                  <Layout />
+                </RequireAuth>
+              }
+            >
+              <Route index element={<StudyPage />} />
+              <Route path="practice" element={<PracticePage />} />
+              <Route path="decks" element={<DecksPage />} />
+              <Route path="stats" element={<StatsPage />} />
+              <Route path="leaderboard" element={<LeaderboardPage />} />
+              <Route path="settings" element={<SettingsPage />} />
+            </Route>
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-        <ToastContainer />
-      </BrowserRouter>
-    </QueryClientProvider>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+          <ToastContainer />
+        </BrowserRouter>
+      </QueryClientProvider>
+    </ErrorBoundary>
   );
 };
 

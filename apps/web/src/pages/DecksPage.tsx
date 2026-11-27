@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Sparkles,
   Headphones,
+  Plus,
 } from 'lucide-react';
 import type { DeckSummary, StudyWordItem } from '@yesword/shared';
 import { api, type DeckWordFilter } from '../lib/api';
@@ -19,6 +20,7 @@ import { stripLeadingPos } from '../lib/wordMatch';
 import { useAuthStore } from '../store/useAuthStore';
 import { toast } from '../store/useToastStore';
 import { WordDetailModal } from '../components/WordDetailModal';
+import { CustomWordModal } from '../components/CustomWordModal';
 
 const FILTER_OPTIONS: { key: DeckWordFilter; label: string }[] = [
   { key: 'all', label: '全部词条' },
@@ -58,6 +60,7 @@ export const DecksPage: React.FC = () => {
   const [limit, setLimit] = useState(60);
   const [selectingDeckId, setSelectingDeckId] = useState<string | null>(null);
   const [selectedWord, setSelectedWord] = useState<StudyWordItem | null>(null);
+  const [customModalOpen, setCustomModalOpen] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -184,14 +187,25 @@ export const DecksPage: React.FC = () => {
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:text-[var(--accent-hover)] transition-colors"
-          >
-            <span>返回今日学习</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setCustomModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium shadow-xs transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>添加私人词条</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:text-[var(--accent-hover)] transition-colors"
+            >
+              <span>返回今日学习</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {decksLoading ? (
@@ -348,6 +362,17 @@ export const DecksPage: React.FC = () => {
               <Star className={`w-3.5 h-3.5 ${browsingScope === 'favorites' ? 'fill-current' : ''}`} />
               生词收藏本
             </button>
+
+            {targetDeckId === 'deck-custom' && (
+              <button
+                type="button"
+                onClick={() => setCustomModalOpen(true)}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                添加词条
+              </button>
+            )}
           </div>
         </div>
 
@@ -415,12 +440,30 @@ export const DecksPage: React.FC = () => {
           {wordsLoading || favLoading ? (
             <div className="py-10 text-center text-sm text-[var(--ink-muted)]">正在检索词库…</div>
           ) : displayedWords.length === 0 ? (
-            <div className="py-12 text-center space-y-2">
+            <div className="py-12 text-center space-y-2.5">
               <Sparkles className="w-5 h-5 mx-auto text-[var(--ink-muted)]" />
-              <p className="text-sm text-[var(--ink-secondary)]">没有找到符合条件的词条</p>
-              <p className="text-xs text-[var(--ink-muted)]">
-                尝试清除搜索关键词或切换筛选标签
+              <p className="text-sm text-[var(--ink-secondary)]">
+                {targetDeckId === 'deck-custom' && !debouncedQuery
+                  ? '你的私人词库还没有词条'
+                  : '没有找到符合条件的词条'}
               </p>
+              <p className="text-xs text-[var(--ink-muted)]">
+                {targetDeckId === 'deck-custom' && !debouncedQuery
+                  ? '阅读外刊、专业文献或追剧遇到的好词，都可以收入这里用 FSRS 复习'
+                  : '尝试清除搜索关键词或切换筛选标签'}
+              </p>
+              {targetDeckId === 'deck-custom' && !debouncedQuery && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setCustomModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-xs font-medium transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    添加第一个私人词条
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             displayedWords.map((word) => {
@@ -514,6 +557,18 @@ export const DecksPage: React.FC = () => {
         onClose={() => setSelectedWord(null)}
         onToggleFavorite={(id) => void handleToggleFavorite(id)}
         onWordUpdated={(updated) => setSelectedWord(updated)}
+        onWordDeleted={() => setSelectedWord(null)}
+      />
+
+      <CustomWordModal
+        open={customModalOpen}
+        onClose={() => setCustomModalOpen(false)}
+        onCreated={() => {
+          setBrowsingScope('deck-custom');
+          setSearchInput('');
+          setDebouncedQuery('');
+          setFilter('all');
+        }}
       />
     </div>
   );

@@ -10,6 +10,7 @@ export interface AppConfig {
   corsOrigin: string;
   webDistDir: string;
   enableRateLimit: boolean;
+  timezone: string;
 }
 
 export interface CreateAppOptions {
@@ -24,12 +25,28 @@ export interface CreateAppOptions {
   corsOrigin?: string;
   webDistDir?: string;
   enableRateLimit?: boolean;
+  timezone?: string;
+}
+
+const DEFAULT_TIMEZONE = 'Asia/Shanghai';
+
+export function resolveTimezone(candidate?: string): string {
+  const trimmed = (candidate ?? '').trim() || DEFAULT_TIMEZONE;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed }).format(new Date());
+    return trimmed;
+  } catch {
+    return DEFAULT_TIMEZONE;
+  }
 }
 
 export function loadConfig(overrides: CreateAppOptions = {}): AppConfig {
   const portEnv = process.env.PORT ? Number(process.env.PORT) : 3001;
   const port = overrides.port ?? (Number.isFinite(portEnv) && portEnv > 0 ? portEnv : 3001);
   const nodeEnv = overrides.nodeEnv ?? process.env.NODE_ENV ?? 'development';
+  const timezone = resolveTimezone(
+    overrides.timezone ?? process.env.APP_TIMEZONE ?? process.env.TZ ?? DEFAULT_TIMEZONE
+  );
 
   return {
     port,
@@ -43,6 +60,7 @@ export function loadConfig(overrides: CreateAppOptions = {}): AppConfig {
     corsOrigin: overrides.corsOrigin ?? process.env.CORS_ORIGIN ?? 'http://localhost:5173',
     webDistDir: overrides.webDistDir ?? process.env.WEB_DIST_DIR ?? '',
     enableRateLimit: overrides.enableRateLimit ?? nodeEnv !== 'test',
+    timezone,
   };
 }
 

@@ -55,6 +55,7 @@ const DECK_FALLBACK_TITLES: Record<string, string> = {
   'deck-kaoyan': '考研核心词汇',
   'deck-ielts': '雅思核心高分',
   'deck-toefl': '托福与高阶精选',
+  'deck-custom': '我的私人词库',
 };
 
 export const Layout: React.FC = () => {

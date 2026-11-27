@@ -22,7 +22,20 @@ const DARK_CELL_COLORS: Record<0 | 1 | 2 | 3 | 4, string> = {
   4: '#DE8465',
 };
 
-const MONTH_LABELS = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'];
+const MONTH_LABELS = [
+  '1月',
+  '2月',
+  '3月',
+  '4月',
+  '5月',
+  '6月',
+  '7月',
+  '8月',
+  '9月',
+  '10月',
+  '11月',
+  '12月',
+];
 
 function parseIsoDateLocal(dateStr: string): Date {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -31,10 +44,16 @@ function parseIsoDateLocal(dateStr: string): Date {
 
 export const Heatmap: React.FC<HeatmapProps> = ({ days, isDark = false }) => {
   const [hovered, setHovered] = useState<HeatmapDay | null>(null);
+  const [selected, setSelected] = useState<HeatmapDay | null>(null);
   const palette = isDark ? DARK_CELL_COLORS : LIGHT_CELL_COLORS;
 
   const { columns, monthMarkers } = useMemo(() => {
-    if (!days.length) return { columns: [] as (HeatmapDay | null)[][], monthMarkers: [] as { col: number; label: string }[] };
+    if (!days.length) {
+      return {
+        columns: [] as (HeatmapDay | null)[][],
+        monthMarkers: [] as { col: number; label: string }[],
+      };
+    }
 
     // Take up to last 112 days (16 weeks)
     const slice = days.slice(-112);
@@ -69,7 +88,7 @@ export const Heatmap: React.FC<HeatmapProps> = ({ days, isDark = false }) => {
     return { columns: cols, monthMarkers: markers };
   }, [days]);
 
-  const activeDay = hovered ?? (days.length > 0 ? days[days.length - 1] : null);
+  const activeDay = hovered ?? selected ?? (days.length > 0 ? days[days.length - 1] : null);
 
   return (
     <div className="space-y-3">
@@ -113,22 +132,30 @@ export const Heatmap: React.FC<HeatmapProps> = ({ days, isDark = false }) => {
       {/* Scrollable Heatmap Grid */}
       <div className="overflow-x-auto pb-1">
         <div className="inline-flex flex-col gap-1.5 min-w-max">
-          {/* Month Markers */}
-          <div className="flex items-center pl-7 h-4 relative">
-            {columns.map((_, colIdx) => {
-              const marker = monthMarkers.find((m) => m.col === colIdx);
-              return (
-                <div key={colIdx} className="w-[18px] mr-[4px] text-[10px] text-[var(--ink-muted)] whitespace-nowrap">
-                  {marker ? marker.label : ''}
-                </div>
-              );
-            })}
+          {/* Month Markers — exact same column width & gap as cells below */}
+          <div className="flex gap-1.5 h-4 items-center">
+            <div className="w-6 shrink-0" />
+            <div className="flex gap-[4px]">
+              {columns.map((_, colIdx) => {
+                const marker = monthMarkers.find((m) => m.col === colIdx);
+                return (
+                  <div
+                    key={colIdx}
+                    className="w-[14px] sm:w-[15px] shrink-0 text-[10px] text-[var(--ink-muted)] overflow-visible"
+                  >
+                    {marker ? (
+                      <span className="block whitespace-nowrap leading-none">{marker.label}</span>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* Grid Body */}
           <div className="flex gap-1.5">
             {/* Weekday Axis */}
-            <div className="grid grid-rows-7 gap-[4px] pr-1 text-[10px] text-[var(--ink-muted)] leading-[14px] select-none w-6 text-right">
+            <div className="grid grid-rows-7 gap-[4px] pr-1 text-[10px] text-[var(--ink-muted)] leading-[14px] sm:leading-[15px] select-none w-6 shrink-0 text-right">
               <span>一</span>
               <span />
               <span>三</span>
@@ -144,19 +171,31 @@ export const Heatmap: React.FC<HeatmapProps> = ({ days, isDark = false }) => {
                 <div key={colIdx} className="grid grid-rows-7 gap-[4px]">
                   {col.map((day, rowIdx) => {
                     if (!day) {
-                      return <div key={rowIdx} className="w-[14px] h-[14px] sm:w-[15px] sm:h-[15px]" />;
+                      return (
+                        <div
+                          key={rowIdx}
+                          className="w-[14px] h-[14px] sm:w-[15px] sm:h-[15px]"
+                        />
+                      );
                     }
-                    const isSelected = hovered?.date === day.date;
+                    const isHighlighted =
+                      hovered?.date === day.date ||
+                      (!hovered && selected?.date === day.date);
                     return (
                       <button
                         key={day.date}
                         type="button"
+                        onClick={() =>
+                          setSelected((curr) => (curr?.date === day.date ? null : day))
+                        }
                         onMouseEnter={() => setHovered(day)}
                         onFocus={() => setHovered(day)}
                         onMouseLeave={() => setHovered(null)}
                         aria-label={`${day.date}: 学习 ${day.count} 词`}
                         className={`w-[14px] h-[14px] sm:w-[15px] sm:h-[15px] rounded-[3.5px] transition-transform duration-100 ${
-                          isSelected ? 'scale-125 ring-1 ring-[var(--ink-primary)]/40 z-10' : ''
+                          isHighlighted
+                            ? 'scale-125 ring-1 ring-[var(--ink-primary)]/45 z-10'
+                            : ''
                         }`}
                         style={{ backgroundColor: palette[day.level] }}
                       />

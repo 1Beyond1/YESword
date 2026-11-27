@@ -5,6 +5,12 @@ const failedCache = new Map<string, number>();
 const FAILED_TTL_MS = 3 * 60 * 1000;
 
 let activeAudio: HTMLAudioElement | null = null;
+let activeCancelCleanup: (() => void) | null = null;
+
+function clampRate(rate: number): number {
+  if (!Number.isFinite(rate)) return 1;
+  return Math.min(1.5, Math.max(0.5, rate));
+}
 
 function buildAudioKey(word: string, accent: Accent): string {
   return `${accent}:${word.trim().toLowerCase()}`;
@@ -20,7 +26,9 @@ function pickEnglishVoice(accent: Accent): SpeechSynthesisVoice | null {
   if (!voices.length) return null;
 
   const targetLang = accent === 'uk' ? 'en-GB' : 'en-US';
-  const exact = voices.filter((v) => v.lang.replace('_', '-').toLowerCase() === targetLang.toLowerCase());
+  const exact = voices.filter(
+    (v) => v.lang.replace('_', '-').toLowerCase() === targetLang.toLowerCase()
+  );
   const preferredNames =
     accent === 'uk'
       ? ['Daniel', 'Serena', 'Google UK English', 'Microsoft Sonia', 'Microsoft Libby']
@@ -37,6 +45,11 @@ function pickEnglishVoice(accent: Accent): SpeechSynthesisVoice | null {
 }
 
 export function stopAllAudio() {
+  if (activeCancelCleanup) {
+    const cancel = activeCancelCleanup;
+    activeCancelCleanup = null;
+    cancel();
+  }
   if (activeAudio) {
     try {
       activeAudio.pause();
@@ -61,19 +74,30 @@ export function speakText(text: string, accent: Accent = 'us', rate = 0.94): Pro
       resolve();
       return;
     }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (activeCancelCleanup === finish) {
+        activeCancelCleanup = null;
+      }
+      resolve();
+    };
+    activeCancelCleanup = finish;
+
     try {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = accent === 'uk' ? 'en-GB' : 'en-US';
-      utterance.rate = rate;
+      utterance.rate = clampRate(rate);
       const voice = pickEnglishVoice(accent);
       if (voice) utterance.voice = voice;
 
-      utterance.onend = () => resolve();
-      utterance.onerror = () => resolve();
+      utterance.onend = finish;
+      utterance.onerror = finish;
       window.speechSynthesis.speak(utterance);
     } catch {
-      resolve();
+      finish();
     }
   });
 }
@@ -104,10 +128,15 @@ export function preloadWordAudio(word: string, accent: Accent = 'us') {
   audioCache.set(key, audio);
 }
 
-export async function playWordAudio(word: string, accent: Accent = 'us'): Promise<void> {
+export async function playWordAudio(
+  word: string,
+  accent: Accent = 'us',
+  rate = 1.0
+): Promise<void> {
   const cleanWord = word.trim();
   if (!cleanWord) return;
 
+  const safeRate = clampRate(rate);
   stopAllAudio();
 
   const key = buildAudioKey(cleanWord, accent);
@@ -124,37 +153,60 @@ export async function playWordAudio(word: string, accent: Accent = 'us'): Promis
       }
 
       audio.currentTime = 0;
+      audio.playbackRate = safeRate;
       activeAudio = audio;
 
       await new Promise<void>((resolve, reject) => {
         const current = audio!;
-        const onEnded = () => {
-          cleanup();
-          resolve();
-        };
-        const onError = () => {
-          cleanup();
-          reject(new Error('Audio load failed'));
-        };
-        const timer = window.setTimeout(() => {
-          if (current.readyState < 2) {
-            cleanup();
-            reject(new Error('Audio timeout'));
-          }
-        }, 2800);
+        let settled = false;
 
         const cleanup = () => {
           window.clearTimeout(timer);
           current.removeEventListener('ended', onEnded);
           current.removeEventListener('error', onError);
+          if (activeCancelCleanup === onCancel) {
+            activeCancelCleanup = null;
+          }
         };
 
+        const onEnded = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        };
+
+        const onCancel = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        };
+
+        const onError = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('Audio load failed'));
+        };
+
+        const timer = window.setTimeout(() => {
+          if (!settled && current.readyState < 2) {
+            settled = true;
+            cleanup();
+            reject(new Error('Audio timeout'));
+          }
+        }, 2800);
+
+        activeCancelCleanup = onCancel;
         current.addEventListener('ended', onEnded, { once: true });
         current.addEventListener('error', onError, { once: true });
 
         const playPromise = current.play();
         if (playPromise && typeof playPromise.catch === 'function') {
           playPromise.catch((err) => {
+            if (settled) return;
+            settled = true;
             cleanup();
             reject(err);
           });
@@ -167,13 +219,14 @@ export async function playWordAudio(word: string, accent: Accent = 'us'): Promis
     }
   }
 
-  await speakText(cleanWord, accent, 0.92);
+  await speakText(cleanWord, accent, clampRate(0.92 * safeRate));
 }
 
 export async function speakExampleSentence(
   sentence: string,
-  accent: Accent = 'us'
+  accent: Accent = 'us',
+  rate = 0.93
 ): Promise<void> {
   stopAllAudio();
-  await speakText(sentence, accent, 0.93);
+  await speakText(sentence, accent, clampRate(rate));
 }

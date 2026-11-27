@@ -16,15 +16,17 @@ import {
   CheckCircle2,
   BookOpen,
   Flame,
+  Radio,
 } from 'lucide-react';
 import type { PracticeItem, PracticeSource, RatingKey, StudyWordItem } from '@yesword/shared';
+import { ImmersionPlayer } from '../components/ImmersionPlayer';
 import { api, reviewQueue } from '../lib/api';
-import { playWordAudio, preloadWordAudio } from '../lib/audio';
+import { playWordAudio, preloadWordAudio, stopAllAudio } from '../lib/audio';
 import { renderHighlightedSentence, renderMaskedSentence, stripLeadingPos } from '../lib/wordMatch';
 import { useAuthStore } from '../store/useAuthStore';
 import { toast } from '../store/useToastStore';
 
-type PracticeMode = 'spelling' | 'listening';
+type PracticeMode = 'spelling' | 'listening' | 'immersion';
 
 interface ChoiceOption {
   id: string;
@@ -64,7 +66,8 @@ const SOURCE_OPTIONS: {
 ];
 
 function parseModeParam(raw: string | null): PracticeMode {
-  return raw === 'listening' ? 'listening' : 'spelling';
+  if (raw === 'listening' || raw === 'immersion') return raw;
+  return 'spelling';
 }
 
 function parseSourceParam(raw: string | null): PracticeSource {
@@ -89,7 +92,7 @@ export const PracticePage: React.FC = () => {
   useEffect(() => {
     const paramMode = searchParams.get('mode');
     const paramSource = searchParams.get('source');
-    if (paramMode === 'spelling' || paramMode === 'listening') {
+    if (paramMode === 'spelling' || paramMode === 'listening' || paramMode === 'immersion') {
       setMode(paramMode);
     }
     if (paramSource === 'deck' || paramSource === 'favorites' || paramSource === 'mistakes') {
@@ -98,6 +101,7 @@ export const PracticePage: React.FC = () => {
   }, [searchParams]);
 
   const handleChangeMode = (nextMode: PracticeMode) => {
+    stopAllAudio();
     setMode(nextMode);
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set('mode', nextMode);
@@ -132,11 +136,14 @@ export const PracticePage: React.FC = () => {
 
   const itemShownAtRef = useRef<number>(Date.now());
 
+  const apiPracticeMode: 'spelling' | 'listening' =
+    mode === 'spelling' ? 'spelling' : 'listening';
+
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['practice-session', mode, source, user?.activeDeckId, count, sessionSeed],
+    queryKey: ['practice-session', apiPracticeMode, source, user?.activeDeckId, count, sessionSeed],
     queryFn: () =>
       api.getPracticeSession({
-        mode,
+        mode: apiPracticeMode,
         source,
         deckId: user?.activeDeckId,
         count,
@@ -148,7 +155,8 @@ export const PracticePage: React.FC = () => {
   const items: PracticeItem[] = data?.items ?? [];
   const currentItem = items[index] ?? null;
   const nextItem = items[index + 1] ?? null;
-  const isFinished = !isLoading && items.length > 0 && index >= items.length;
+  const isFinished =
+    mode !== 'immersion' && !isLoading && items.length > 0 && index >= items.length;
 
   // Reset per-session state when mode/source/count/seed changes
   useEffect(() => {
@@ -162,9 +170,9 @@ export const PracticePage: React.FC = () => {
     setSelectedChoiceId(null);
   }, [mode, source, count, sessionSeed, user?.activeDeckId]);
 
-  // Reset per-question state and auto-play audio
+  // Reset per-question state and auto-play audio (spelling & listening modes only)
   useEffect(() => {
-    if (!currentItem) return;
+    if (!currentItem || mode === 'immersion') return;
     setTyped('');
     setUsedHint(false);
     setAttempts(0);
@@ -219,10 +227,12 @@ export const PracticePage: React.FC = () => {
   const recordOutcomeAndSubmit = useCallback(
     (word: StudyWordItem, rating: RatingKey, correct: boolean) => {
       const durationMs = Math.min(600000, Math.max(200, Date.now() - itemShownAtRef.current));
+      const submitMode: 'spelling' | 'listening' =
+        mode === 'spelling' ? 'spelling' : 'listening';
       reviewQueue.enqueue({
         wordId: word.id,
         rating,
-        mode,
+        mode: submitMode,
         durationMs,
         clientReviewedAt: new Date().toISOString(),
       });
@@ -383,12 +393,12 @@ export const PracticePage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <div className="inline-flex p-1 rounded-xl bg-[var(--bg-sidebar)] border border-[var(--border-hairline)]">
             <button
               type="button"
               onClick={() => handleChangeMode('spelling')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                 mode === 'spelling'
                   ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
@@ -400,7 +410,7 @@ export const PracticePage: React.FC = () => {
             <button
               type="button"
               onClick={() => handleChangeMode('listening')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                 mode === 'listening'
                   ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
@@ -408,6 +418,18 @@ export const PracticePage: React.FC = () => {
             >
               <Headphones className="w-3.5 h-3.5 text-[var(--accent)]" />
               听音辨义
+            </button>
+            <button
+              type="button"
+              onClick={() => handleChangeMode('immersion')}
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                mode === 'immersion'
+                  ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5 text-[var(--accent)]" />
+              磨耳朵
             </button>
           </div>
 
@@ -449,8 +471,8 @@ export const PracticePage: React.FC = () => {
         })}
       </div>
 
-      {/* Hairline Progress */}
-      {items.length > 0 && !isFinished && (
+      {/* Hairline Progress (spelling & listening only) */}
+      {mode !== 'immersion' && items.length > 0 && !isFinished && (
         <div className="mb-5">
           <div className="flex items-center justify-between text-xs text-[var(--ink-muted)] font-mono-num mb-2">
             <span>
@@ -538,6 +560,16 @@ export const PracticePage: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+
+      {/* IMMERSION AUTO-PLAY MODE (磨耳朵) */}
+      {!isLoading && !isError && items.length > 0 && mode === 'immersion' && (
+        <ImmersionPlayer
+          items={items}
+          deckTitle={data?.deckTitle ?? '精选词书'}
+          accent={accent}
+          onReload={() => setSessionSeed((s) => s + 1)}
+        />
       )}
 
       {/* SPELLING MODE */}

@@ -400,6 +400,10 @@ export const QuickLookupModal: React.FC<QuickLookupModalProps> = ({ open, onClos
         onClose={() => setDetailWord(null)}
         onToggleFavorite={(id) => void handleToggleFavorite(id)}
         onWordUpdated={handleWordUpdated}
+        onWordDeleted={(deletedId) => {
+          setResults((prev) => prev.filter((w) => w.id !== deletedId));
+          setDetailWord(null);
+        }}
       />
     </>
   );

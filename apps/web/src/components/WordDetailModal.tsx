@@ -13,6 +13,7 @@ import {
   StickyNote,
   PenLine,
   Check,
+  Trash2,
 } from 'lucide-react';
 import type { StudyWordItem } from '@yesword/shared';
 import { api, ApiError } from '../lib/api';
@@ -26,6 +27,7 @@ interface WordDetailModalProps {
   onClose: () => void;
   onToggleFavorite: (wordId: string) => void;
   onWordUpdated?: (updated: StudyWordItem) => void;
+  onWordDeleted?: (wordId: string) => void;
 }
 
 function formatDueRelative(dueAt: string): string {
@@ -45,6 +47,7 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
   onClose,
   onToggleFavorite,
   onWordUpdated,
+  onWordDeleted,
 }) => {
   const queryClient = useQueryClient();
   const [playingAccent, setPlayingAccent] = useState<'us' | 'uk' | null>(null);
@@ -58,8 +61,13 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
   // One-click master / unmaster state
   const [togglingMaster, setTogglingMaster] = useState(false);
 
+  // Delete custom word two-step confirmation state
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
   useEffect(() => {
     setEditingNote(false);
+    setConfirmingDelete(false);
     setNoteDraft(word?.progress?.note ?? '');
   }, [word?.id]);
 
@@ -177,6 +185,28 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
     }
   };
 
+  const handleDeleteCustom = async () => {
+    if (!word || !word.isCustom || deleting) return;
+    setDeleting(true);
+    try {
+      await api.deleteCustomWord(word.id);
+      toast.info(`已删除自定义词条「${word.word}」`);
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['decks'] }),
+        queryClient.invalidateQueries({ queryKey: ['deck-words'] }),
+        queryClient.invalidateQueries({ queryKey: ['favorites'] }),
+        queryClient.invalidateQueries({ queryKey: ['study-session'] }),
+      ]);
+      onWordDeleted?.(word.id);
+      onClose();
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '删除失败，请稍后重试');
+    } finally {
+      setDeleting(false);
+      setConfirmingDelete(false);
+    }
+  };
+
   const isMastered = word?.progress?.isMastered ?? false;
   const savedNote = word?.progress?.note ?? '';
 
@@ -219,6 +249,11 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                       {tag}
                     </span>
                   ))}
+                  {word.isCustom && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] bg-[var(--accent-soft)] text-[var(--accent)] font-medium">
+                      私人词条
+                    </span>
+                  )}
                   {isMastered && (
                     <span className="px-2 py-0.5 rounded-full text-[11px] bg-[var(--sage-soft)] text-[var(--sage)] font-medium">
                       已掌握
@@ -530,6 +565,44 @@ export const WordDetailModal: React.FC<WordDetailModalProps> = ({
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Custom Word Delete Footer */}
+            {word.isCustom && (
+              <div className="mt-6 pt-4 border-t border-[var(--border-hairline)] flex items-center justify-between gap-3 flex-wrap">
+                <span className="text-xs text-[var(--ink-muted)]">
+                  该词条属于你的私人词库
+                </span>
+                {confirmingDelete ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-[var(--clay)] font-medium">确认删除？</span>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDelete(false)}
+                      className="px-2.5 py-1 rounded-lg text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] transition-colors"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => void handleDeleteCustom()}
+                      className="px-3 py-1 rounded-lg bg-[var(--clay)] text-white text-xs font-medium hover:opacity-90 transition-opacity disabled:opacity-50"
+                    >
+                      {deleting ? '删除中…' : '确认删除'}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingDelete(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-[var(--ink-muted)] hover:text-[var(--clay)] hover:bg-[var(--clay-soft)] transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    删除自定义词条
+                  </button>
+                )}
               </div>
             )}
           </motion.div>

@@ -82,6 +82,7 @@ export interface WordDetail {
   synonyms: WordSynonym[];
   frequencyRank: number;
   tags: string[];
+  isCustom?: boolean;
 }
 
 export type CardState = 'new' | 'learning' | 'review' | 'relearning';
@@ -199,6 +200,29 @@ export interface ForecastDay {
   dueCount: number;
 }
 
+export interface RecentReviewItem {
+  id: string;
+  wordId: string;
+  word: string;
+  meaningZh: string;
+  pos: string;
+  rating: RatingKey;
+  mode: StudyMode;
+  reviewedAt: string;
+}
+
+export interface RatingBreakdown {
+  again: number;
+  hard: number;
+  good: number;
+  easy: number;
+}
+
+export interface HourlyBucket {
+  hour: number;
+  count: number;
+}
+
 export interface StatsOverviewResponse {
   streakDays: number;
   longestStreak: number;
@@ -224,6 +248,10 @@ export interface StatsOverviewResponse {
     zh: string;
     author: string;
   };
+  recentReviews: RecentReviewItem[];
+  ratingBreakdown: RatingBreakdown;
+  hourlyDistribution: HourlyBucket[];
+  timezone: string;
 }
 
 export type LeaderboardPeriod = 'today' | 'week' | 'streak' | 'mastered';
@@ -239,7 +267,15 @@ export interface LeaderboardEntry {
   unit: string;
   streakDays: number;
   totalMastered: number;
+  cheersCount: number;
+  cheeredByMe: boolean;
   isCurrentUser: boolean;
+}
+
+export interface CheerResponse {
+  targetUserId: string;
+  cheersCount: number;
+  cheeredByMe: boolean;
 }
 
 export interface LeaderboardResponse {

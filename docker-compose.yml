@@ -8,6 +8,8 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3001
+      TZ: ${APP_TIMEZONE:-Asia/Shanghai}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Shanghai}
       JWT_SECRET: ${JWT_SECRET:-replace-me-with-32-char-random-secret}
       INVITE_CODE: ${INVITE_CODE:-}
       DB_PATH: /app/data/yesword.db

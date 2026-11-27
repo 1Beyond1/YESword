@@ -56,4 +56,15 @@ export const SEED_DECKS: DeckSeed[] = [
       '基于开源词库 kajweb/dict（TOEFL_3）完整收录托福高阶学术词汇，结合词根记忆、同源词族与真实学术例句全面进阶。',
     sortOrder: 5,
   },
+  {
+    id: 'deck-custom',
+    slug: 'custom',
+    title: '我的私人词库',
+    subtitle: '自由收录论文、外刊与日常遇到的专属生词',
+    category: '自定义',
+    level: 'Custom',
+    description:
+      '仅你本人可见的专属生词库，支持随时录入单词、例句与助记笔记，自动接入 FSRS-5 间隔重复算法与磨耳朵连播。',
+    sortOrder: 6,
+  },
 ];

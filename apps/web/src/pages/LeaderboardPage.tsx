@@ -1,8 +1,13 @@
 import React, { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Flame, Crown, Award, Users, BookCheck } from 'lucide-react';
-import type { LeaderboardEntry, LeaderboardPeriod } from '@yesword/shared';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Flame, Crown, Award, Users, BookCheck, Heart } from 'lucide-react';
+import type {
+  LeaderboardEntry,
+  LeaderboardPeriod,
+  LeaderboardResponse,
+} from '@yesword/shared';
 import { api } from '../lib/api';
+import { toast } from '../store/useToastStore';
 
 const PERIOD_TABS: { key: LeaderboardPeriod; label: string; desc: string }[] = [
   { key: 'today', label: '今日背词', desc: '按今日有效学习与复习词数排序' },
@@ -36,13 +41,65 @@ const PODIUM_META: Record<
 };
 
 export const LeaderboardPage: React.FC = () => {
+  const queryClient = useQueryClient();
   const [period, setPeriod] = useState<LeaderboardPeriod>('today');
+  const [cheeringUserId, setCheeringUserId] = useState<string | null>(null);
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['leaderboard', period],
     queryFn: () => api.getLeaderboard(period),
     staleTime: 25_000,
   });
+
+  const handleToggleCheer = async (entry: LeaderboardEntry) => {
+    if (entry.isCurrentUser || cheeringUserId === entry.userId) return;
+    setCheeringUserId(entry.userId);
+
+    const queryKey = ['leaderboard', period] as const;
+    const previous = queryClient.getQueryData<LeaderboardResponse>(queryKey);
+    const nextCheered = !entry.cheeredByMe;
+    const nextCount = Math.max(0, entry.cheersCount + (nextCheered ? 1 : -1));
+
+    // Optimistic cache update across current period
+    queryClient.setQueryData<LeaderboardResponse>(queryKey, (old) => {
+      if (!old) return old;
+      const patchEntry = (item: LeaderboardEntry): LeaderboardEntry =>
+        item.userId === entry.userId
+          ? { ...item, cheeredByMe: nextCheered, cheersCount: nextCount }
+          : item;
+      return {
+        ...old,
+        entries: old.entries.map(patchEntry),
+        currentUserRank: old.currentUserRank ? patchEntry(old.currentUserRank) : null,
+      };
+    });
+
+    try {
+      const res = await api.toggleCheer(entry.userId);
+      queryClient.setQueryData<LeaderboardResponse>(queryKey, (old) => {
+        if (!old) return old;
+        const syncEntry = (item: LeaderboardEntry): LeaderboardEntry =>
+          item.userId === res.targetUserId
+            ? { ...item, cheeredByMe: res.cheeredByMe, cheersCount: res.cheersCount }
+            : item;
+        return {
+          ...old,
+          entries: old.entries.map(syncEntry),
+          currentUserRank: old.currentUserRank ? syncEntry(old.currentUserRank) : null,
+        };
+      });
+      if (res.cheeredByMe) {
+        toast.info(`已为 ${entry.displayName} 送出一份加油`);
+      }
+    } catch {
+      if (previous) {
+        queryClient.setQueryData(queryKey, previous);
+      }
+      toast.error('加油操作失败，请稍后重试');
+    } finally {
+      setCheeringUserId(null);
+    }
+  };
 
   const entries: LeaderboardEntry[] = data?.entries ?? [];
   const top3 = entries.slice(0, 3);
@@ -95,13 +152,19 @@ export const LeaderboardPage: React.FC = () => {
               {data.currentUserRank.displayName.slice(0, 1).toUpperCase()}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-sm font-medium text-[var(--ink-primary)]">
                   {data.currentUserRank.displayName}
                 </span>
                 <span className="px-2 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] font-mono-num text-[11px] font-medium">
                   当前第 {data.currentUserRank.rank} 名
                 </span>
+                {data.currentUserRank.cheersCount > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--accent)] font-mono-num text-[11px]">
+                    <Heart className="w-3 h-3 fill-current" />
+                    收到 {data.currentUserRank.cheersCount} 次加油
+                  </span>
+                )}
               </div>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
                 连续打卡 {data.currentUserRank.streakDays} 天 · 累计掌握{' '}
@@ -233,6 +296,42 @@ export const LeaderboardPage: React.FC = () => {
                       <BookCheck className="w-3 h-3 text-[var(--sage)]" /> {entry.totalMastered}
                     </span>
                   </div>
+
+                  {/* Restrained Friend Cheer Action */}
+                  <div className="mt-3 flex justify-center">
+                    {entry.isCurrentUser ? (
+                      entry.cheersCount > 0 ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-subtle)] text-[11px] font-mono-num text-[var(--accent)]">
+                          <Heart className="w-3 h-3 fill-current" />
+                          {entry.cheersCount} 次加油
+                        </span>
+                      ) : (
+                        <span className="h-[26px]" />
+                      )
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={cheeringUserId === entry.userId}
+                        onClick={() => void handleToggleCheer(entry)}
+                        title={entry.cheeredByMe ? '已送出加油，点击取消' : '给同路人加油'}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] border transition-all active:scale-95 ${
+                          entry.cheeredByMe
+                            ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)] font-medium'
+                            : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/35 hover:bg-[var(--accent-soft)]/40'
+                        }`}
+                      >
+                        <Heart
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            entry.cheeredByMe ? 'fill-current scale-105' : ''
+                          }`}
+                        />
+                        <span>{entry.cheeredByMe ? '已加油' : '加油'}</span>
+                        {entry.cheersCount > 0 && (
+                          <span className="font-mono-num">{entry.cheersCount}</span>
+                        )}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );
@@ -247,7 +346,11 @@ export const LeaderboardPage: React.FC = () => {
             <span>完整榜单 · 共 {entries.length} 位同路人</span>
             {data?.updatedAt && (
               <span className="font-mono-num">
-                更新于 {new Date(data.updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+                更新于{' '}
+                {new Date(data.updatedAt).toLocaleTimeString('zh-CN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
               </span>
             )}
           </div>
@@ -256,15 +359,15 @@ export const LeaderboardPage: React.FC = () => {
             {entries.map((entry) => (
               <div
                 key={entry.userId}
-                className={`px-5 py-3.5 flex items-center justify-between gap-4 transition-colors ${
+                className={`px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 sm:gap-4 transition-colors ${
                   entry.isCurrentUser
                     ? 'bg-[var(--accent-soft)]/55'
                     : 'hover:bg-[var(--bg-subtle)]/60'
                 }`}
               >
-                <div className="flex items-center gap-3.5 min-w-0">
+                <div className="flex items-center gap-3 min-w-0">
                   <span
-                    className={`w-7 text-center font-mono-num text-sm shrink-0 ${
+                    className={`w-6 sm:w-7 text-center font-mono-num text-sm shrink-0 ${
                       entry.rank <= 3
                         ? 'text-[var(--accent)] font-medium'
                         : 'text-[var(--ink-muted)]'
@@ -286,7 +389,7 @@ export const LeaderboardPage: React.FC = () => {
                         {entry.displayName}
                       </span>
                       {entry.isCurrentUser && (
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--accent)] text-white text-[10px]">
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--accent)] text-white text-[10px] shrink-0">
                           我
                         </span>
                       )}
@@ -297,8 +400,8 @@ export const LeaderboardPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-5 shrink-0">
-                  <div className="hidden sm:flex items-center gap-3 text-xs font-mono-num text-[var(--ink-muted)]">
+                <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
+                  <div className="hidden md:flex items-center gap-3 text-xs font-mono-num text-[var(--ink-muted)]">
                     <span className="inline-flex items-center gap-1" title="连续打卡">
                       <Flame className="w-3.5 h-3.5 text-[var(--accent)]" />
                       {entry.streakDays}天
@@ -309,7 +412,43 @@ export const LeaderboardPage: React.FC = () => {
                     </span>
                   </div>
 
-                  <div className="text-right font-mono-num min-w-[72px]">
+                  {/* Cheer Button (or received cheers on self) */}
+                  {entry.isCurrentUser ? (
+                    entry.cheersCount > 0 ? (
+                      <span
+                        title="收到的好友加油"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[11px] font-mono-num text-[var(--accent)]"
+                      >
+                        <Heart className="w-3 h-3 fill-current" />
+                        {entry.cheersCount}
+                      </span>
+                    ) : null
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={cheeringUserId === entry.userId}
+                      onClick={() => void handleToggleCheer(entry)}
+                      title={entry.cheeredByMe ? '已加油，点击取消' : '给 TA 加油'}
+                      aria-label={`给 ${entry.displayName} 加油`}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs border transition-all active:scale-95 ${
+                        entry.cheeredByMe
+                          ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)] font-medium'
+                          : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)]/35 hover:bg-[var(--accent-soft)]/40'
+                      }`}
+                    >
+                      <Heart
+                        className={`w-3.5 h-3.5 ${entry.cheeredByMe ? 'fill-current' : ''}`}
+                      />
+                      <span className="hidden sm:inline">
+                        {entry.cheeredByMe ? '已加油' : '加油'}
+                      </span>
+                      {entry.cheersCount > 0 && (
+                        <span className="font-mono-num text-[11px]">{entry.cheersCount}</span>
+                      )}
+                    </button>
+                  )}
+
+                  <div className="text-right font-mono-num min-w-[60px] sm:min-w-[70px]">
                     <span className="text-base font-medium text-[var(--ink-primary)]">
                       {entry.score}
                     </span>

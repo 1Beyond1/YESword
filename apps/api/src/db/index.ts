@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 function ensureColumn(
   db: DatabaseSync,
-  tableName: 'user_word_progress' | 'review_logs',
+  tableName: 'words' | 'user_word_progress' | 'review_logs',
   columnName: string,
   alterSql: string
 ): void {
@@ -66,6 +66,7 @@ export function initDatabase(dbPath: string): DatabaseSync {
       synonyms_json TEXT NOT NULL,
       frequency_rank INTEGER NOT NULL,
       tags_json TEXT NOT NULL,
+      owner_user_id TEXT,
       FOREIGN KEY(deck_id) REFERENCES decks(id)
     );
 
@@ -113,9 +114,20 @@ export function initDatabase(dbPath: string): DatabaseSync {
       PRIMARY KEY(user_id, date),
       FOREIGN KEY(user_id) REFERENCES users(id)
     );
+
+    CREATE TABLE IF NOT EXISTS leaderboard_cheers (
+      from_user_id TEXT NOT NULL,
+      to_user_id TEXT NOT NULL,
+      date TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(from_user_id, to_user_id, date),
+      FOREIGN KEY(from_user_id) REFERENCES users(id),
+      FOREIGN KEY(to_user_id) REFERENCES users(id)
+    );
   `);
 
   // Backward-compatible idempotent schema migrations for existing SQLite files
+  ensureColumn(db, 'words', 'owner_user_id', 'ALTER TABLE words ADD COLUMN owner_user_id TEXT');
   ensureColumn(
     db,
     'user_word_progress',
@@ -134,10 +146,12 @@ export function initDatabase(dbPath: string): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_words_deck_freq ON words(deck_id, frequency_rank);
     CREATE INDEX IF NOT EXISTS idx_words_word ON words(word);
     CREATE INDEX IF NOT EXISTS idx_words_lower_word ON words(LOWER(word));
+    CREATE INDEX IF NOT EXISTS idx_words_owner ON words(owner_user_id, deck_id);
     CREATE INDEX IF NOT EXISTS idx_uwp_user_due ON user_word_progress(user_id, due_at);
     CREATE INDEX IF NOT EXISTS idx_review_logs_user_date ON review_logs(user_id, review_date);
     CREATE INDEX IF NOT EXISTS idx_review_logs_user_time ON review_logs(user_id, reviewed_at);
     CREATE INDEX IF NOT EXISTS idx_daily_checkins_date ON daily_checkins(date);
+    CREATE INDEX IF NOT EXISTS idx_cheers_to_user ON leaderboard_cheers(to_user_id);
   `);
 
   return db;

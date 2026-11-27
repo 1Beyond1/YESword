@@ -14,7 +14,7 @@ import {
   type WordExample,
   type WordSynonym,
 } from '@yesword/shared';
-import { addDays, diffDaysBetweenKeys, toDateKey } from '../utils/date.js';
+import { addDaysToDateKey, diffDaysBetweenKeys, toDateKey } from '../utils/date.js';
 
 export type PlainRow = Record<string, unknown>;
 
@@ -102,6 +102,7 @@ export function rowToWordDetail(row: PlainRow): WordDetail {
     synonyms: safeParseJson<WordSynonym[]>(row.synonyms_json, []),
     frequencyRank: Number(row.frequency_rank ?? 0),
     tags: safeParseJson<string[]>(row.tags_json, []),
+    isCustom: Boolean(row.owner_user_id),
   };
 }
 
@@ -166,6 +167,7 @@ export const WORD_PROGRESS_SELECT = `
   w.synonyms_json,
   w.frequency_rank,
   w.tags_json,
+  w.owner_user_id,
   p.word_id AS p_word_id,
   p.state AS p_state,
   p.stability AS p_stability,
@@ -194,10 +196,10 @@ export function getStudyWordItemById(
         SELECT ${WORD_PROGRESS_SELECT}
         FROM words w
         LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-        WHERE w.id = ?
+        WHERE w.id = ? AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
       `
       )
-      .get(userId, wordId)
+      .get(userId, wordId, userId)
   );
   return row ? joinedRowToStudyWordItem(row, now) : null;
 }
@@ -208,46 +210,81 @@ export function getAllDeckSummaries(
   activeDeckId: string,
   nowIso: string = new Date().toISOString()
 ): DeckSummary[] {
-  const rows = toPlainRows(
+  const deckRows = toPlainRows(
+    db
+      .prepare(
+        'SELECT id, slug, title, subtitle, category, level, description FROM decks ORDER BY sort_order ASC'
+      )
+      .all()
+  );
+
+  // Fast separated aggregation: count visible words per deck + aggregate only the user's progress rows
+  const totalRows = toPlainRows(
+    db
+      .prepare(
+        `
+        SELECT deck_id, COUNT(*) AS total_words
+        FROM words
+        WHERE owner_user_id IS NULL OR owner_user_id = ?
+        GROUP BY deck_id
+      `
+      )
+      .all(userId)
+  );
+
+  const progressRows = toPlainRows(
     db
       .prepare(
         `
         SELECT
-          d.id,
-          d.slug,
-          d.title,
-          d.subtitle,
-          d.category,
-          d.level,
-          d.description,
-          COUNT(w.id) AS total_words,
-          SUM(CASE WHEN p.word_id IS NOT NULL AND p.state != 'new' THEN 1 ELSE 0 END) AS learned_words,
+          w.deck_id,
+          SUM(CASE WHEN p.state != 'new' THEN 1 ELSE 0 END) AS learned_words,
           SUM(CASE WHEN p.is_mastered = 1 THEN 1 ELSE 0 END) AS mastered_words,
-          SUM(CASE WHEN p.word_id IS NOT NULL AND p.state != 'new' AND p.due_at <= ? THEN 1 ELSE 0 END) AS due_words
-        FROM decks d
-        LEFT JOIN words w ON w.deck_id = d.id
-        LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-        GROUP BY d.id
-        ORDER BY d.sort_order ASC
+          SUM(CASE WHEN p.state != 'new' AND p.due_at <= ? THEN 1 ELSE 0 END) AS due_words
+        FROM user_word_progress p
+        INNER JOIN words w ON w.id = p.word_id
+        WHERE p.user_id = ? AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
+        GROUP BY w.deck_id
       `
       )
-      .all(nowIso, userId)
+      .all(nowIso, userId, userId)
   );
 
-  return rows.map((row) => ({
-    id: String(row.id),
-    slug: String(row.slug),
-    title: String(row.title),
-    subtitle: String(row.subtitle),
-    category: String(row.category),
-    level: String(row.level),
-    description: String(row.description),
-    totalWords: Number(row.total_words ?? 0),
-    learnedWords: Number(row.learned_words ?? 0),
-    masteredWords: Number(row.mastered_words ?? 0),
-    dueWords: Number(row.due_words ?? 0),
-    isActive: String(row.id) === activeDeckId,
-  }));
+  const totalByDeck = new Map<string, number>();
+  for (const r of totalRows) {
+    totalByDeck.set(String(r.deck_id), Number(r.total_words ?? 0));
+  }
+
+  const progByDeck = new Map<
+    string,
+    { learnedWords: number; masteredWords: number; dueWords: number }
+  >();
+  for (const r of progressRows) {
+    progByDeck.set(String(r.deck_id), {
+      learnedWords: Number(r.learned_words ?? 0),
+      masteredWords: Number(r.mastered_words ?? 0),
+      dueWords: Number(r.due_words ?? 0),
+    });
+  }
+
+  return deckRows.map((row) => {
+    const id = String(row.id);
+    const prog = progByDeck.get(id);
+    return {
+      id,
+      slug: String(row.slug),
+      title: String(row.title),
+      subtitle: String(row.subtitle),
+      category: String(row.category),
+      level: String(row.level),
+      description: String(row.description),
+      totalWords: totalByDeck.get(id) ?? 0,
+      learnedWords: prog?.learnedWords ?? 0,
+      masteredWords: prog?.masteredWords ?? 0,
+      dueWords: prog?.dueWords ?? 0,
+      isActive: id === activeDeckId,
+    };
+  });
 }
 
 export function getDeckSummaryById(
@@ -257,47 +294,56 @@ export function getDeckSummaryById(
   activeDeckId: string,
   nowIso: string = new Date().toISOString()
 ): DeckSummary | null {
-  const row = toPlainRow(
+  const deckRow = toPlainRow(
+    db
+      .prepare(
+        'SELECT id, slug, title, subtitle, category, level, description FROM decks WHERE id = ?'
+      )
+      .get(deckId)
+  );
+  if (!deckRow) return null;
+
+  const totalRow = toPlainRow(
+    db
+      .prepare(
+        `
+        SELECT COUNT(*) AS total_words
+        FROM words
+        WHERE deck_id = ? AND (owner_user_id IS NULL OR owner_user_id = ?)
+      `
+      )
+      .get(deckId, userId)
+  );
+
+  const progRow = toPlainRow(
     db
       .prepare(
         `
         SELECT
-          d.id,
-          d.slug,
-          d.title,
-          d.subtitle,
-          d.category,
-          d.level,
-          d.description,
-          COUNT(w.id) AS total_words,
-          SUM(CASE WHEN p.word_id IS NOT NULL AND p.state != 'new' THEN 1 ELSE 0 END) AS learned_words,
+          SUM(CASE WHEN p.state != 'new' THEN 1 ELSE 0 END) AS learned_words,
           SUM(CASE WHEN p.is_mastered = 1 THEN 1 ELSE 0 END) AS mastered_words,
-          SUM(CASE WHEN p.word_id IS NOT NULL AND p.state != 'new' AND p.due_at <= ? THEN 1 ELSE 0 END) AS due_words
-        FROM decks d
-        LEFT JOIN words w ON w.deck_id = d.id
-        LEFT JOIN user_word_progress p ON p.word_id = w.id AND p.user_id = ?
-        WHERE d.id = ?
-        GROUP BY d.id
+          SUM(CASE WHEN p.state != 'new' AND p.due_at <= ? THEN 1 ELSE 0 END) AS due_words
+        FROM user_word_progress p
+        INNER JOIN words w ON w.id = p.word_id
+        WHERE p.user_id = ? AND w.deck_id = ? AND (w.owner_user_id IS NULL OR w.owner_user_id = ?)
       `
       )
-      .get(nowIso, userId, deckId)
+      .get(nowIso, userId, deckId, userId)
   );
 
-  if (!row) return null;
-
   return {
-    id: String(row.id),
-    slug: String(row.slug),
-    title: String(row.title),
-    subtitle: String(row.subtitle),
-    category: String(row.category),
-    level: String(row.level),
-    description: String(row.description),
-    totalWords: Number(row.total_words ?? 0),
-    learnedWords: Number(row.learned_words ?? 0),
-    masteredWords: Number(row.mastered_words ?? 0),
-    dueWords: Number(row.due_words ?? 0),
-    isActive: String(row.id) === activeDeckId,
+    id: String(deckRow.id),
+    slug: String(deckRow.slug),
+    title: String(deckRow.title),
+    subtitle: String(deckRow.subtitle),
+    category: String(deckRow.category),
+    level: String(deckRow.level),
+    description: String(deckRow.description),
+    totalWords: Number(totalRow?.total_words ?? 0),
+    learnedWords: Number(progRow?.learned_words ?? 0),
+    masteredWords: Number(progRow?.mastered_words ?? 0),
+    dueWords: Number(progRow?.due_words ?? 0),
+    isActive: String(deckRow.id) === activeDeckId,
   };
 }
 
@@ -310,7 +356,8 @@ export interface StreakInfo {
 export function computeStreakInfo(
   db: DatabaseSync,
   userId: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  timeZone: string = 'Asia/Shanghai'
 ): StreakInfo {
   const rows = toPlainRows(
     db
@@ -333,7 +380,6 @@ export function computeStreakInfo(
 
   const dateSet = new Set(dates);
 
-  // Longest streak across history
   let longestStreak = 1;
   let running = 1;
   for (let i = 1; i < dates.length; i += 1) {
@@ -346,22 +392,21 @@ export function computeStreakInfo(
     }
   }
 
-  // Current active streak (anchored at today, or yesterday if today not yet studied)
-  const todayKey = toDateKey(now);
-  const yesterdayKey = toDateKey(addDays(now, -1));
-  let anchor: Date | null = null;
+  const todayKey = toDateKey(now, timeZone);
+  const yesterdayKey = addDaysToDateKey(todayKey, -1);
+  let anchorKey: string | null = null;
   if (dateSet.has(todayKey)) {
-    anchor = now;
+    anchorKey = todayKey;
   } else if (dateSet.has(yesterdayKey)) {
-    anchor = addDays(now, -1);
+    anchorKey = yesterdayKey;
   }
 
   let streakDays = 0;
-  if (anchor) {
-    let cursor = anchor;
-    while (dateSet.has(toDateKey(cursor))) {
+  if (anchorKey) {
+    let cursorKey = anchorKey;
+    while (dateSet.has(cursorKey)) {
       streakDays += 1;
-      cursor = addDays(cursor, -1);
+      cursorKey = addDaysToDateKey(cursorKey, -1);
     }
   }
 
@@ -371,9 +416,10 @@ export function computeStreakInfo(
 export function getTodayCheckIn(
   db: DatabaseSync,
   userId: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  timeZone: string = 'Asia/Shanghai'
 ): { reviewedCount: number; newCount: number; durationMs: number } {
-  const todayKey = toDateKey(now);
+  const todayKey = toDateKey(now, timeZone);
   const row = toPlainRow(
     db
       .prepare(

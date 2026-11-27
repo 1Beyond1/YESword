@@ -4,7 +4,7 @@ import { importDictsFromDirectory, type ImportSummary } from '../db/import-dict.
 import { runInTransaction } from '../db/index.js';
 import { toPlainRow, toPlainRows } from '../db/queries.js';
 import { hashPassword } from '../middleware/auth.js';
-import { addDays, toDateKey } from '../utils/date.js';
+import { addDays, addDaysToDateKey, toDateKey } from '../utils/date.js';
 
 interface CompanionSeed {
   id: string;
@@ -24,7 +24,9 @@ interface CompanionSeed {
 function fetchWordIdsForDeck(db: DatabaseSync, deckId: string, limit: number): string[] {
   const rows = toPlainRows(
     db
-      .prepare('SELECT id FROM words WHERE deck_id = ? ORDER BY frequency_rank ASC LIMIT ?')
+      .prepare(
+        'SELECT id FROM words WHERE deck_id = ? AND owner_user_id IS NULL ORDER BY frequency_rank ASC LIMIT ?'
+      )
       .all(deckId, limit)
   );
   return rows.map((r) => String(r.id));
@@ -33,22 +35,24 @@ function fetchWordIdsForDeck(db: DatabaseSync, deckId: string, limit: number): s
 export function seedDatabase(
   db: DatabaseSync,
   dictsDir: string,
-  options: { now?: Date; maxWordsPerDeck?: number } = {}
+  options: { now?: Date; maxWordsPerDeck?: number; timeZone?: string } = {}
 ): ImportSummary {
   const now = options.now ?? new Date();
+  const timeZone = options.timeZone ?? 'Asia/Shanghai';
   const summary = importDictsFromDirectory(db, dictsDir, {
     maxWordsPerDeck: options.maxWordsPerDeck,
   });
 
   runInTransaction(db, () => {
-    seedDemoUser(db, now);
-    seedCompanions(db, now);
+    seedDemoUser(db, now, timeZone);
+    seedCompanions(db, now, timeZone);
+    seedInitialCheers(db, now, timeZone);
   });
 
   return summary;
 }
 
-function seedDemoUser(db: DatabaseSync, now: Date): void {
+function seedDemoUser(db: DatabaseSync, now: Date, timeZone: string): void {
   const userId = 'user-demo';
   const existing = db.prepare('SELECT id FROM users WHERE username = ?').get('demo');
 
@@ -76,7 +80,6 @@ function seedDemoUser(db: DatabaseSync, now: Date): void {
     );
   }
 
-  // Only populate initial checkins/progress if demo user has no progress yet
   const progressCountRow = toPlainRow(
     db
       .prepare('SELECT COUNT(*) AS cnt FROM user_word_progress WHERE user_id = ?')
@@ -89,9 +92,8 @@ function seedDemoUser(db: DatabaseSync, now: Date): void {
   const ieltsIds = fetchWordIdsForDeck(db, 'deck-ielts', 24);
   const cet6Ids = fetchWordIdsForDeck(db, 'deck-cet6', 8);
   const toeflIds = fetchWordIdsForDeck(db, 'deck-toefl', 6);
+  const todayKey = toDateKey(now, timeZone);
 
-  // 18-day history with 2 brief rest gaps early on, then a steady 12-day active streak through today
-  // Format: [daysAgo, reviewedCount, newCount, minutes]
   const checkinPlan: Array<[number, number, number, number]> = [
     [17, 16, 8, 12],
     [16, 22, 6, 15],
@@ -117,7 +119,7 @@ function seedDemoUser(db: DatabaseSync, now: Date): void {
   `);
 
   for (const [daysAgo, reviewed, newCount, minutes] of checkinPlan) {
-    const dateKey = toDateKey(addDays(now, -daysAgo));
+    const dateKey = addDaysToDateKey(todayKey, -daysAgo);
     insertCheckin.run(userId, dateKey, reviewed, newCount, minutes * 60_000);
   }
 
@@ -133,7 +135,6 @@ function seedDemoUser(db: DatabaseSync, now: Date): void {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  // 0..7: Mastered words in deck-ielts (stability 16..28, due in 4..11 days)
   const masteredLimit = Math.min(8, ieltsIds.length);
   for (let i = 0; i < masteredLimit; i += 1) {
     const lastReview = addDays(now, -(3 + (i % 4)));
@@ -155,7 +156,6 @@ function seedDemoUser(db: DatabaseSync, now: Date): void {
     );
   }
 
-  // 8..12: Currently due for review right now (due_at in the past)
   const dueLimit = Math.min(13, ieltsIds.length);
   for (let i = 8; i < dueLimit; i += 1) {
     const lastReview = addDays(now, -(2 + (i % 3)));
@@ -177,7 +177,6 @@ function seedDemoUser(db: DatabaseSync, now: Date): void {
     );
   }
 
-  // 13..21: Learning & Review words scheduled over the next 1..6 days (powers 7-day forecast)
   const forecastOffsets = [1, 1, 2, 2, 3, 4, 4, 5, 6];
   for (let idx = 0; idx < forecastOffsets.length && 13 + idx < ieltsIds.length; idx += 1) {
     const offset = forecastOffsets[idx];
@@ -201,7 +200,6 @@ function seedDemoUser(db: DatabaseSync, now: Date): void {
     );
   }
 
-  // Extra progress in deck-cet6 and deck-toefl for multi-deck realism
   const cet6Slice = cet6Ids.slice(0, 6);
   for (let i = 0; i < cet6Slice.length; i += 1) {
     const mastered = i < 3;
@@ -269,13 +267,17 @@ function seedDemoUser(db: DatabaseSync, now: Date): void {
   let logIdx = 0;
   for (const [daysAgo, reviewed, newCount] of checkinPlan) {
     const dayDate = addDays(now, -daysAgo);
-    const dateKey = toDateKey(dayDate);
+    const dateKey = addDaysToDateKey(todayKey, -daysAgo);
     for (let j = 0; j < reviewed; j += 1) {
       const wordId = demoWordPool[(logIdx + j) % demoWordPool.length];
       const rating = ratingCycle[(logIdx + j) % ratingCycle.length];
       const mode = modeCycle[(logIdx + j) % modeCycle.length];
       const isNew = j < newCount ? 1 : 0;
-      const reviewStamp = new Date(dayDate.getTime() - (reviewed - j) * 35_000);
+      // Spread seeded review times across morning/evening hours for natural hourly distribution
+      const hourOffsetMs = (((daysAgo * 3 + j) % 14) - 6) * 3_600_000;
+      const reviewStamp = new Date(
+        Math.min(now.getTime() - j * 10_000, dayDate.getTime() + hourOffsetMs - (reviewed - j) * 35_000)
+      );
       insertLog.run(
         `seed-demo-log-${daysAgo}-${j}`,
         userId,
@@ -292,7 +294,9 @@ function seedDemoUser(db: DatabaseSync, now: Date): void {
   }
 }
 
-function seedCompanions(db: DatabaseSync, now: Date): void {
+function seedCompanions(db: DatabaseSync, now: Date, timeZone: string): void {
+  const todayKey = toDateKey(now, timeZone);
+
   const companions: CompanionSeed[] = [
     {
       id: 'user-companion-1',
@@ -402,7 +406,7 @@ function seedCompanions(db: DatabaseSync, now: Date): void {
       const newCount = Math.min(8, Math.max(2, Math.floor(effectiveCount / 4)));
       insertCheckin.run(
         c.id,
-        toDateKey(addDays(now, -d)),
+        addDaysToDateKey(todayKey, -d),
         effectiveCount,
         newCount,
         effectiveCount * 38_000
@@ -438,5 +442,35 @@ function seedCompanions(db: DatabaseSync, now: Date): void {
         isMastered ? 1 : 0
       );
     }
+  }
+}
+
+function seedInitialCheers(db: DatabaseSync, now: Date, timeZone: string): void {
+  const existingRow = toPlainRow(db.prepare('SELECT COUNT(*) AS cnt FROM leaderboard_cheers').get());
+  if (Number(existingRow?.cnt ?? 0) > 0) return;
+
+  const todayKey = toDateKey(now, timeZone);
+  const yesterdayKey = addDaysToDateKey(todayKey, -1);
+  const twoDaysAgoKey = addDaysToDateKey(todayKey, -2);
+  const nowIso = now.toISOString();
+
+  const pairs: Array<[string, string, string]> = [
+    ['user-companion-1', 'user-demo', yesterdayKey],
+    ['user-companion-2', 'user-demo', todayKey],
+    ['user-companion-2', 'user-companion-1', todayKey],
+    ['user-companion-3', 'user-companion-1', yesterdayKey],
+    ['user-companion-4', 'user-companion-1', twoDaysAgoKey],
+    ['user-companion-1', 'user-companion-2', todayKey],
+    ['user-companion-4', 'user-companion-2', yesterdayKey],
+    ['user-companion-1', 'user-companion-3', yesterdayKey],
+  ];
+
+  const insertCheer = db.prepare(`
+    INSERT OR IGNORE INTO leaderboard_cheers (from_user_id, to_user_id, date, created_at)
+    VALUES (?, ?, ?, ?)
+  `);
+
+  for (const [fromId, toId, dateKey] of pairs) {
+    insertCheer.run(fromId, toId, dateKey, nowIso);
   }
 }
