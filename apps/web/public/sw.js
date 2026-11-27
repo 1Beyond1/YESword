@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'yesword-shell-v3';
+const SHELL_CACHE = 'yesword-shell-v4';
 const AUDIO_CACHE = 'yesword-audio-v1';
 const SHELL_URLS = [
   '/',

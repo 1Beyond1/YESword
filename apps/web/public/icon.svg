@@ -1,18 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect width="128" height="128" rx="26" fill="#F5F3EE"/>
-  <!-- Editorial Serif Y -->
-  <text
-    x="62"
-    y="92"
-    text-anchor="middle"
-    font-family="Georgia, 'Times New Roman', serif"
-    font-size="78"
-    font-weight="500"
-    fill="#1F1E1C"
-  >Y</text>
-  <!-- Signature Terracotta Bookmark Ribbon -->
+  <rect width="128" height="128" rx="28" fill="#FAF9F5"/>
+  <rect x="3" y="3" width="122" height="122" rx="25" stroke="#1F1E1D" stroke-opacity="0.09" stroke-width="2"/>
   <path
-    d="M90.5 34.5H98.5V46.5L94.5 42.8L90.5 46.5V34.5Z"
-    fill="#CE6F4D"
+    d="M28 42C28 38.6863 30.6863 36 34 36H52C58.6274 36 64 41.3726 64 48V94C64 89.5817 60.4183 86 56 86H34C30.6863 86 28 83.3137 28 80V42Z"
+    fill="#F0EEE6"
+    stroke="#1F1E1D"
+    stroke-width="3.2"
+    stroke-linejoin="round"
   />
+  <path
+    d="M100 42C100 38.6863 97.3137 36 94 36H76C69.3726 36 64 41.3726 64 48V94C64 89.5817 67.5817 86 72 86H94C97.3137 86 100 83.3137 100 80V42Z"
+    fill="#FFFFFF"
+    stroke="#1F1E1D"
+    stroke-width="3.2"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M64 18C65.4 25.2 68.8 28.6 76 30C68.8 31.4 65.4 34.8 64 42C62.6 34.8 59.2 31.4 52 30C59.2 28.6 62.6 25.2 64 18Z"
+    fill="#D97757"
+  />
+  <line x1="39" y1="54" x2="53" y2="54" stroke="#1F1E1D" stroke-opacity="0.35" stroke-width="3" stroke-linecap="round"/>
+  <line x1="39" y1="66" x2="51" y2="66" stroke="#1F1E1D" stroke-opacity="0.22" stroke-width="3" stroke-linecap="round"/>
+  <line x1="75" y1="54" x2="89" y2="54" stroke="#D97757" stroke-width="3" stroke-linecap="round"/>
+  <line x1="75" y1="66" x2="87" y2="66" stroke="#1F1E1D" stroke-opacity="0.25" stroke-width="3" stroke-linecap="round"/>
 </svg>

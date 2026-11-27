@@ -121,40 +121,26 @@ function drawPoster(
   drawRoundedRect(ctx, 48, 48, POSTER_W - 96, POSTER_H - 96, 28);
   ctx.stroke();
 
-  // Brand Mark (matching YESword editorial serif Y + terracotta bookmark ribbon)
-  const markX = 92;
-  const markY = 82;
+  // Brand Mark (mini custom terracotta spark + open book)
+  const markX = 96;
+  const markY = 88;
   ctx.save();
-  drawRoundedRect(ctx, markX, markY, 48, 48, 11);
-  ctx.fillStyle = isDark ? '#F5F3EE' : '#F5F3EE';
-  ctx.fill();
-  ctx.strokeStyle = colors.border;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.fillStyle = '#1F1E1C';
-  ctx.font = `500 31px ${serifFont}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('Y', markX + 23, markY + 26);
-
-  ctx.fillStyle = '#CE6F4D';
+  ctx.translate(markX, markY);
+  ctx.fillStyle = colors.accent;
   ctx.beginPath();
-  ctx.moveTo(markX + 34, markY + 11);
-  ctx.lineTo(markX + 39, markY + 11);
-  ctx.lineTo(markX + 39, markY + 19);
-  ctx.lineTo(markX + 36.5, markY + 16.5);
-  ctx.lineTo(markX + 34, markY + 19);
-  ctx.closePath();
+  ctx.moveTo(22, 2);
+  ctx.quadraticCurveTo(24, 16, 38, 18);
+  ctx.quadraticCurveTo(24, 20, 22, 34);
+  ctx.quadraticCurveTo(20, 20, 6, 18);
+  ctx.quadraticCurveTo(20, 16, 22, 2);
   ctx.fill();
   ctx.restore();
-  ctx.textAlign = 'left';
 
   // Brand Title
   ctx.fillStyle = colors.ink;
   ctx.font = `500 38px ${serifFont}`;
   ctx.textBaseline = 'middle';
-  ctx.fillText('YESword', 156, 107);
+  ctx.fillText('YESword', 150, 107);
 
   // Date Stamp
   const now = new Date();
